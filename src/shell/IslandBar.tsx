@@ -57,10 +57,11 @@ export function IslandBar({ active, shown, live, compact, behavior, measureRef, 
   // Saat ciut, lagu yang diputar mengambil alih baris: hanya jam + lagu.
   const tight = compact && !!playing;
 
-  const badge = (id: string) => {
-    if (items.some((i) => i.tab === id || i.id === id)) return true;
-    return id === 'music' && !!playing;
-  };
+  const liveOf = (id: string) => items.find((i) => i.tab === id || i.id === id);
+  const badge = (id: string) => !!liveOf(id) || (id === 'music' && !!playing);
+  // Teks live-activity (mis. hitung mundur Pomodoro) ditampilkan sebagai tooltip island & jam.
+  const liveText = items.map((i) => `${i.icon ? `${i.icon} ` : ''}${i.label}`).join(' · ');
+  const tip = (m: { id: string; title: string }) => { const i = liveOf(m.id); return i ? `${m.title} — ${i.label}` : m.title; };
 
   const [hovered, setHovered] = useState(false);
   const showModules = behavior === 'auto' || !compact || hovered;
@@ -77,7 +78,7 @@ export function IslandBar({ active, shown, live, compact, behavior, measureRef, 
       <div
         class="isle isle--clock"
         data-tauri-drag-region
-        title={today()}
+        title={liveText ? `${today()}\n${liveText}` : today()}
         onDblClick={snap}
         onClick={onOpen}
       >
@@ -115,8 +116,8 @@ export function IslandBar({ active, shown, live, compact, behavior, measureRef, 
               role="tab"
               class="isle"
               aria-selected={m.id === active}
-              aria-label={m.title}
-              title={m.title}
+              aria-label={tip(m)}
+              title={tip(m)}
               data-shown={m.id === shown ? '' : undefined}
               onPointerEnter={() => onHover(m.id)}
               onFocus={() => onHover(m.id)}

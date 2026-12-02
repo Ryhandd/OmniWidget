@@ -25,6 +25,7 @@ use std::{
     path::PathBuf,
     sync::{
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
+        atomic::{AtomicBool, Ordering},
         Arc, Mutex, MutexGuard,
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -131,8 +132,13 @@ struct Inner {
     self_write: Mutex<Option<(Kind, u64, Instant)>>,
     notify: Sender<()>,
     storage: Storage,
-    img_dir: PathBuf,
+    /// Folder gambar aktif: `base_dir`, atau subfolder `session` saat mode darurat. Kunci terdalam (hanya klon).
+    img_dir: Mutex<PathBuf>,
+    /// Folder gambar riwayat persisten.
+    base_dir: PathBuf,
     keys: Box<dyn KeyStore>,
+    /// Keychain gagal saat start: sesi ini non-persisten, tapi riwayat & pengaturan di disk tidak disentuh.
+    degraded: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -141,6 +147,10 @@ pub struct ClipState(Arc<Inner>);
 impl ClipState {
     pub fn settings(&self) -> ClipSettings {
         *lock(&self.0.settings)
+    }
+
+    fn dir(&self) -> PathBuf {
+        lock(&self.0.img_dir).clone()
     }
 
     /// Minta emit event ke UI (digabung/di-debounce oleh thread notifier).
@@ -168,8 +178,9 @@ impl ClipState {
 
     /// Hapus berkas gambar item yang tergusur/dihapus.
     fn release(&self, items: Vec<Item>) {
+        let dir = self.dir();
         for it in items.iter().filter(|i| i.kind == Kind::Image) {
-            images::delete(&self.0.img_dir, it.hash);
+            images::delete(&dir, it.hash);
         }
     }
 
@@ -225,7 +236,7 @@ impl ClipState {
         let evicted = {
             // Pegang `sealer` sampai item masuk ring: `swap_sealer` tidak boleh menyela di antara tulis berkas & push.
             let sealer = lock(&self.0.sealer);
-            if let Err(e) = images::write(&self.0.img_dir, hash, &sealer, &png) {
+            if let Err(e) = images::write(&self.dir(), hash, &sealer, &png) {
                 eprintln!("[omniwidget] clipboard: {e}");
                 return;
             }
@@ -279,7 +290,7 @@ impl ClipState {
         }
         let png = {
             let sealer = lock(&self.0.sealer);
-            match images::read(&self.0.img_dir, hash, &sealer) {
+            match images::read(&self.dir(), hash, &sealer) {
                 Ok(p) => p,
                 Err(_) => return Ok(None),
             }
@@ -306,7 +317,7 @@ impl ClipState {
             Kind::Image => {
                 let png = {
                     let sealer = lock(&self.0.sealer);
-                    images::read(&self.0.img_dir, hash, &sealer)?
+                    images::read(&self.dir(), hash, &sealer)?
                 };
                 self.expect_self_write(Kind::Image, hash);
                 watcher::write_image(&png)?;
@@ -356,6 +367,7 @@ impl ClipState {
     /// Operasi berat (keychain, enkripsi ulang berkas, SQLite): jalankan lewat `blocking`.
     fn apply_patch(&self, p: ClipSettingsPatch) -> Result<ClipSettings, String> {
         let mut cur = self.settings();
+        let explicit_persist = p.persist.is_some();
         if let Some(v) = p.paused {
             cur.paused = v;
         }
@@ -372,16 +384,71 @@ impl ClipState {
                 cur.persist = want;
             }
         }
+        if explicit_persist {
+            self.0.degraded.store(false, Ordering::SeqCst);
+        }
         *lock(&self.0.settings) = cur;
-        self.save_settings(&cur)?;
+        // Mode darurat: persist=false hanya untuk sesi ini, nilai di disk tetap hidup.
+        let disk = if self.0.degraded.load(Ordering::SeqCst) { ClipSettings { persist: true, ..cur } } else { cur };
+        self.save_settings(&disk)?;
         self.changed();
         Ok(cur)
     }
 
     fn enable_persist(&self) -> Result<(), String> {
         let key = self.0.keys.load_or_create()?;
-        self.swap_sealer(Sealer::new(&key));
+        if self.0.degraded.load(Ordering::SeqCst) {
+            self.recover_persist(Sealer::new(&key))?;
+        } else {
+            self.swap_sealer(Sealer::new(&key));
+        }
         self.persist_now()
+    }
+
+    /// Mode darurat -> persist hidup: gabungkan riwayat tersimpan dengan ring sesi (tanpa duplikat, batas
+    /// kapasitas & sematan dijaga), pindahkan gambar sesi ke folder utama. Riwayat tak terbaca = tolak.
+    fn recover_persist(&self, new: Sealer) -> Result<(), String> {
+        let stored = store::load_all(&self.0.storage, &new)
+            .map_err(|e| format!("Riwayat tersimpan tidak bisa dibaca, persistensi tidak dinyalakan: {e}"))?;
+        // Kunci keychain baru (kunci lama hilang): riwayat ada tapi tak terbuka, jangan ditimpa.
+        if stored.is_empty() && store::count(&self.0.storage)? > 0 {
+            return Err("Riwayat tersimpan tidak bisa dibuka dengan kunci keychain, persistensi tidak dinyalakan".into());
+        }
+        let base = self.0.base_dir.clone();
+        let mut slot = lock(&self.0.sealer);
+        let session = self.dir();
+        let mut r = lock(&self.0.ring);
+        // Berkas utama yang terbaca dengan kunci pulih = isi sama (hash sama): jangan ditimpa.
+        for h in r.image_hashes() {
+            let moved = images::read(&base, h, &new).is_ok()
+                || images::read(&session, h, &slot).and_then(|png| images::write(&base, h, &new, &png)).is_ok();
+            if !moved {
+                r.remove(h);
+            }
+        }
+        let mut merged = Ring::new(CAPACITY);
+        merged.restore(stored.into_iter().filter(|it| it.kind == Kind::Text || images::exists(&base, it.hash)).collect());
+        let mut evicted = Vec::new();
+        // Lama -> baru agar item sesi berada di depan.
+        for mut it in r.snapshot().into_iter().rev() {
+            let already = merged.get(it.hash).is_some_and(|x| x.pinned);
+            if it.pinned && !already && merged.pinned_len() >= MAX_PINNED {
+                it.pinned = false;
+            }
+            evicted.extend(merged.push(it));
+        }
+        *r = merged;
+        *slot = new;
+        *lock(&self.0.img_dir) = base.clone();
+        drop(r);
+        drop(slot);
+        images::purge_all(&session);
+        let _ = std::fs::remove_dir(&session);
+        for it in evicted.iter().filter(|i| i.kind == Kind::Image) {
+            images::delete(&base, it.hash);
+        }
+        self.changed();
+        Ok(())
     }
 
     fn disable_persist(&self) -> Result<(), String> {
@@ -396,13 +463,14 @@ impl ClipState {
     fn swap_sealer(&self, new: Sealer) {
         let mut slot = lock(&self.0.sealer);
         let hashes = lock(&self.0.ring).image_hashes();
-        let failed = images::reseal_all(&self.0.img_dir, &hashes, &slot, &new);
+        let dir = self.dir();
+        let failed = images::reseal_all(&dir, &hashes, &slot, &new);
         *slot = new;
         if !failed.is_empty() {
             let mut r = lock(&self.0.ring);
             for h in &failed {
                 r.remove(*h);
-                images::delete(&self.0.img_dir, *h);
+                images::delete(&dir, *h);
             }
             drop(r);
             self.changed();
@@ -435,8 +503,9 @@ impl ClipState {
                 eprintln!("[omniwidget] clipboard: gagal menyimpan riwayat saat keluar: {e}");
             }
         } else {
-            // Riwayat hanya di memori: berkas gambar sementara tidak boleh tertinggal.
-            images::purge_all(&self.0.img_dir);
+            // Riwayat hanya di memori: berkas gambar sementara tidak boleh tertinggal. Mode darurat memakai
+            // subfolder sesi, jadi berkas riwayat persisten tidak tersentuh.
+            images::purge_all(&self.dir());
         }
     }
 }
@@ -447,9 +516,13 @@ impl ClipState {
 /// bila tidak, mulai kosong dan bersihkan sisa berkas.
 pub(crate) fn open(
     storage: Storage,
-    img_dir: PathBuf,
+    base_dir: PathBuf,
     keys: Box<dyn KeyStore>,
 ) -> Result<(ClipState, Receiver<()>), String> {
+    // Sisa sesi darurat sebelumnya (kuncinya sudah hilang, tak terbaca): selalu dibuang.
+    let session_dir = base_dir.join("session");
+    images::purge_all(&session_dir);
+    let _ = std::fs::remove_dir(&session_dir);
     let mut settings: ClipSettings = storage
         .get(SETTINGS_KEY)?
         .and_then(|s| serde_json::from_str(&s).ok())
@@ -457,6 +530,7 @@ pub(crate) fn open(
 
     let mut ring = Ring::new(CAPACITY);
     let mut sealer: Option<Sealer> = None;
+    let mut degraded = false;
     if settings.persist {
         match keys.load_or_create() {
             Ok(key) => {
@@ -465,7 +539,7 @@ pub(crate) fn open(
                     Ok(items) => ring.restore(
                         items
                             .into_iter()
-                            .filter(|it| it.kind == Kind::Text || images::exists(&img_dir, it.hash))
+                            .filter(|it| it.kind == Kind::Text || images::exists(&base_dir, it.hash))
                             .collect(),
                     ),
                     Err(e) => eprintln!("[omniwidget] clipboard: riwayat tersimpan tak terbaca: {e}"),
@@ -473,21 +547,28 @@ pub(crate) fn open(
                 sealer = Some(s);
             }
             Err(e) => {
-                // Jangan turun ke penyimpanan tak aman: matikan persistensi dan mulai kosong.
-                eprintln!("[omniwidget] clipboard: persistensi dimatikan: {e}");
+                // Bisa sementara: sesi ini non-persisten dengan kunci acak, data & pengaturan di disk dibiarkan.
+                eprintln!("[omniwidget] clipboard: keychain gagal, persistensi nonaktif untuk sesi ini: {e}");
                 settings.persist = false;
+                degraded = true;
             }
         }
     }
     let sealer = match sealer {
         Some(s) => s,
         None => {
-            store::wipe(&storage)?;
+            if !degraded {
+                store::wipe(&storage)?;
+            }
             Sealer::random()?
         }
     };
-    let keep: HashSet<u64> = ring.image_hashes().into_iter().collect();
-    images::retain_only(&img_dir, &keep);
+    if !degraded {
+        let keep: HashSet<u64> = ring.image_hashes().into_iter().collect();
+        images::retain_only(&base_dir, &keep);
+    }
+    // Mode darurat: gambar sesi di subfolder sendiri agar berkas riwayat (hash sama) tidak ditimpa/dihapus.
+    let img_dir = if degraded { session_dir } else { base_dir.clone() };
 
     let (tx, rx) = mpsc::channel();
     let st = ClipState(Arc::new(Inner {
@@ -497,10 +578,14 @@ pub(crate) fn open(
         self_write: Mutex::new(None),
         notify: tx,
         storage,
-        img_dir,
+        img_dir: Mutex::new(img_dir),
+        base_dir,
         keys,
+        degraded: AtomicBool::new(degraded),
     }));
-    st.save_settings(&settings)?;
+    if !degraded {
+        st.save_settings(&settings)?;
+    }
     Ok((st, rx))
 }
 
@@ -791,6 +876,125 @@ mod tests {
         let err = st.apply_patch(ClipSettingsPatch { persist: Some(true), ..Default::default() }).unwrap_err();
         assert!(err.contains("Keychain"));
         assert!(!st.settings().persist);
+    }
+
+    #[test]
+    fn keychain_gagal_sementara_tidak_menghapus_riwayat_tersimpan() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open_in_memory().unwrap();
+        let keys = MemKeys::default();
+        let (st, _rx) = boot(&storage, dir.path(), &keys);
+        st.apply_patch(ClipSettingsPatch { persist: Some(true), ..Default::default() }).unwrap();
+        let img = png(32, 32, 5);
+        st.ingest_image(img.clone());
+        st.ingest_text("lama");
+        st.persist_if_enabled();
+        drop(st);
+
+        // Start dengan keychain gagal: sesi non-persisten, disk tidak disentuh.
+        let (st2, _rx2) = open(storage.clone(), dir.path().to_path_buf(), Box::new(NoKeychain)).unwrap();
+        assert!(!st2.settings().persist);
+        st2.ingest_text("sesi");
+        st2.persist_if_enabled();
+        st2.apply_patch(ClipSettingsPatch { paused: Some(true), ..Default::default() }).unwrap();
+        st2.shutdown();
+        assert!(images::exists(dir.path(), ring::hash_image(&img)), "gambar tersimpan tidak disapu");
+
+        // Keychain pulih: riwayat lama kembali, item sesi darurat tidak ikut.
+        let (st3, _rx3) = boot(&storage, dir.path(), &keys);
+        assert!(st3.settings().persist && st3.settings().paused);
+        assert_eq!(texts(&st3), vec!["lama"]);
+        assert!(st3.thumb(ring::hash_image(&img)).unwrap().is_some());
+    }
+
+    /// Keychain yang gagal sampai `up` dinyalakan (pulih di tengah sesi).
+    #[derive(Clone, Default)]
+    struct Flaky(MemKeys, Arc<AtomicBool>);
+    impl KeyStore for Flaky {
+        fn load_or_create(&self) -> Result<[u8; 32], String> {
+            if self.1.load(Ordering::SeqCst) {
+                self.0.load_or_create()
+            } else {
+                Err("Keychain OS terkunci".into())
+            }
+        }
+        fn delete(&self) -> Result<(), String> {
+            self.0.delete()
+        }
+    }
+
+    /// Riwayat persisten: teks "lama" + satu gambar. Mengembalikan gambar tersebut.
+    fn seed_persisted(storage: &Storage, dir: &std::path::Path, keys: &MemKeys) -> Vec<u8> {
+        let (st, _rx) = boot(storage, dir, keys);
+        st.apply_patch(ClipSettingsPatch { persist: Some(true), ..Default::default() }).unwrap();
+        let img = png(32, 32, 5);
+        st.ingest_image(img.clone());
+        st.ingest_text("lama");
+        st.persist_if_enabled();
+        img
+    }
+
+    #[test]
+    fn mode_darurat_gambar_sama_tidak_menimpa_atau_menghapus_berkas_tersimpan() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open_in_memory().unwrap();
+        let keys = MemKeys::default();
+        let img = seed_persisted(&storage, dir.path(), &keys);
+        let id = ring::hash_image(&img);
+        let before = std::fs::read(images::path_for(dir.path(), id)).unwrap();
+
+        let (st, _rx) = open(storage.clone(), dir.path().to_path_buf(), Box::new(NoKeychain)).unwrap();
+        st.ingest_image(img.clone()); // hash sama dengan berkas riwayat
+        assert!(st.thumb(id).unwrap().is_some());
+        st.remove(id); // penghapusan sesi
+        st.ingest_image(img.clone());
+        st.shutdown();
+        assert_eq!(std::fs::read(images::path_for(dir.path(), id)).unwrap(), before, "berkas riwayat utuh");
+
+        let (st3, _rx3) = boot(&storage, dir.path(), &keys);
+        assert!(st3.thumb(id).unwrap().is_some());
+    }
+
+    #[test]
+    fn mode_darurat_lalu_persist_dinyalakan_menggabungkan_riwayat() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open_in_memory().unwrap();
+        let keys = MemKeys::default();
+        let img = seed_persisted(&storage, dir.path(), &keys);
+
+        let flaky = Flaky(keys.clone(), Arc::default());
+        let (st, _rx) = open(storage.clone(), dir.path().to_path_buf(), Box::new(flaky.clone())).unwrap();
+        st.ingest_text("sesi");
+        st.ingest_text("lama"); // duplikat riwayat tersimpan
+        let img2 = png(24, 24, 9);
+        st.ingest_image(img2.clone());
+        assert!(st.apply_patch(ClipSettingsPatch { persist: Some(true), ..Default::default() }).is_err());
+        flaky.1.store(true, Ordering::SeqCst);
+        assert!(st.apply_patch(ClipSettingsPatch { persist: Some(true), ..Default::default() }).unwrap().persist);
+        assert_eq!(texts(&st), vec!["lama", "sesi"]);
+        assert!(st.thumb(ring::hash_image(&img2)).unwrap().is_some());
+        drop(st);
+
+        let (st2, _rx2) = boot(&storage, dir.path(), &keys);
+        assert_eq!(texts(&st2), vec!["lama", "sesi"]);
+        assert_eq!(st2.snapshot().items.len(), 4, "dua teks + dua gambar, tanpa duplikat");
+        assert!(st2.thumb(ring::hash_image(&img)).unwrap().is_some());
+        assert!(st2.thumb(ring::hash_image(&img2)).unwrap().is_some());
+    }
+
+    #[test]
+    fn mode_darurat_menolak_persist_bila_riwayat_tak_terbuka() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open_in_memory().unwrap();
+        let keys = MemKeys::default();
+        seed_persisted(&storage, dir.path(), &keys);
+        // Kunci lama hilang: keychain akan membuat kunci baru.
+        let flaky = Flaky(MemKeys::default(), Arc::default());
+        let (st, _rx) = open(storage.clone(), dir.path().to_path_buf(), Box::new(flaky.clone())).unwrap();
+        flaky.1.store(true, Ordering::SeqCst);
+        let err = st.apply_patch(ClipSettingsPatch { persist: Some(true), ..Default::default() }).unwrap_err();
+        assert!(err.contains("tidak dinyalakan"));
+        assert_eq!(store::count(&storage).unwrap(), 2, "riwayat tidak ditimpa");
     }
 
     #[test]

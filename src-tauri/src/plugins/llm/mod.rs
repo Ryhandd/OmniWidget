@@ -92,6 +92,18 @@ fn normalize_base_url(raw: &str) -> Result<String, String> {
     }
 }
 
+/// Skema + host:port, huruf kecil. Dipakai untuk mendeteksi pindah server.
+fn origin_of(url: &str) -> String {
+    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+    let host_port = rest.split(|c| c == '/' || c == '?' || c == '#').next().unwrap_or("");
+    format!("{}://{}", scheme.to_ascii_lowercase(), host_port.to_ascii_lowercase())
+}
+
+/// Penyedia atau origin berubah: key lama tidak boleh ikut terkirim ke server baru.
+fn endpoint_changed(old: &LlmConfig, new: &LlmConfig) -> bool {
+    old.provider != new.provider || origin_of(&old.base_url) != origin_of(&new.base_url)
+}
+
 fn is_configured(cfg: &LlmConfig, has_key: bool) -> bool {
     !cfg.model.trim().is_empty() && (has_key || (cfg.provider == Provider::Openai && is_local(&cfg.base_url)))
 }
@@ -243,7 +255,8 @@ pub async fn llm_get_config(storage: State<'_, Storage>) -> Result<LlmStatus, St
     blocking(move || status_of(&s)).await
 }
 
-/// `api_key`: `None` = biarkan key lama; string kosong = hapus; selain itu = simpan.
+/// `api_key`: `None` = biarkan key lama (dihapus bila penyedia/host berubah); string kosong = hapus;
+/// selain itu = simpan.
 #[tauri::command]
 pub async fn llm_set_config(
     storage: State<'_, Storage>,
@@ -271,7 +284,11 @@ pub async fn llm_set_config(
         match key.as_deref() {
             Some("") => s.delete(SECRET_KEY)?,
             Some(k) => s.set(SECRET_KEY, k)?,
-            None => {}
+            None => {
+                if endpoint_changed(&load_config(&s)?, &cfg) {
+                    s.delete(SECRET_KEY)?;
+                }
+            }
         }
         s.set(CONFIG_KEY, &cfg_json)?;
         status_of(&s)
@@ -394,6 +411,16 @@ mod tests {
         let p = build_request(&cfg(Provider::Anthropic, "https://api.anthropic.com/v1"), Some("k"), "", "hai", 256);
         assert_eq!(p.url, "https://api.anthropic.com/v1/messages");
         assert!(p.body.get("system").is_none());
+    }
+
+    #[test]
+    fn ganti_host_atau_penyedia_dianggap_endpoint_baru() {
+        let a = cfg(Provider::Openai, "https://api.openai.com/v1");
+        assert!(!endpoint_changed(&a, &cfg(Provider::Openai, "https://API.openai.com/v2")));
+        assert!(endpoint_changed(&a, &cfg(Provider::Openai, "http://localhost:11434/v1")));
+        assert!(endpoint_changed(&a, &cfg(Provider::Openai, "https://openrouter.ai/api/v1")));
+        assert!(endpoint_changed(&a, &cfg(Provider::Openai, "https://api.openai.com:8443/v1")));
+        assert!(endpoint_changed(&a, &cfg(Provider::Anthropic, "https://api.openai.com/v1")));
     }
 
     #[test]

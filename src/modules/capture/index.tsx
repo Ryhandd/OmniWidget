@@ -1,3 +1,4 @@
+import { listen } from '@tauri-apps/api/event';
 import { useEffect, useState } from 'preact/hooks';
 import { bridge } from '../../core/bridge';
 import { FORMATS, formatColor, inkOn, type ColorFormat, type Rgb } from './color';
@@ -13,7 +14,18 @@ export default function CaptureModule() {
 
   useEffect(() => {
     bridge.invoke<string | null>('kv_get', { key: FORMAT_KEY }).then((v) => { if (v && FORMATS.some((f) => f.id === v)) setFormat(v as ColorFormat); }).catch(() => {});
-    bridge.invoke<{ colors: Rgb[] }>('capture_recent').then((r) => setColors(r.colors)).catch(() => {});
+    let alive = true;
+    const recent = () => bridge.invoke<{ colors: Rgb[] }>('capture_recent').then((r) => { if (alive) setColors(r.colors); }).catch(() => {});
+    void recent();
+    // Panel bisa tetap terpasang (pin) selama memakai pipet: segarkan saat warna diambil (Rust memancarkan
+    // indikator "capture") atau saat jendela kembali fokus.
+    let off: (() => void) | undefined;
+    listen<{ id: string }>('shell://indicator', (e) => { if (e.payload?.id === 'capture') void recent(); })
+      .then((u) => (alive ? (off = u) : u()))
+      .catch(() => {});
+    const onFocus = () => void recent();
+    window.addEventListener('focus', onFocus);
+    return () => { alive = false; off?.(); window.removeEventListener('focus', onFocus); };
   }, []);
 
   const pickFormat = (f: ColorFormat) => { setFormat(f); bridge.invoke('kv_set', { key: FORMAT_KEY, value: f }).catch(() => {}); };

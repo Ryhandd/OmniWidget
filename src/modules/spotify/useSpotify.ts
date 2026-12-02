@@ -35,9 +35,12 @@ export function useSpotify() {
     };
   }, []);
 
-  useEffect(() => {
+  // Muat status akun; dipakai ulang oleh tombol "Coba lagi" bila gagal.
+  const loadStatus = useCallback(() => {
+    send({ type: 'clear-error' });
     spotifyApi.status().then((status) => send({ type: 'status', status })).catch((e) => send({ type: 'error', error: toErr(e) }));
   }, [send]);
+  useEffect(() => { loadStatus(); }, [loadStatus]);
 
   const refresh = useCallback(async () => {
     try {
@@ -129,7 +132,7 @@ export function useSpotify() {
 
   const dismissError = useCallback(() => send({ type: 'clear-error' }), [send]);
 
-  return { state, actions: { control, loadDevices, saveClientId, login, cancelLogin, logout, dismissError } };
+  return { state, actions: { control, loadDevices, loadStatus, saveClientId, login, cancelLogin, logout, dismissError } };
 }
 
 /** Jam lokal untuk interpolasi progres; hanya berdetak saat `active` (musik sedang diputar). */

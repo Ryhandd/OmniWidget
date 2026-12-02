@@ -7,7 +7,7 @@
 use super::{error::ConvError, formats::Format, CancelToken};
 use ego_tree::NodeRef;
 use scraper::{Html, Node};
-use std::{io::Read, path::Path, process::Command, sync::atomic::Ordering};
+use std::{collections::HashMap, io::Read, path::Path, process::Command, sync::atomic::Ordering};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Block {
@@ -40,6 +40,24 @@ pub fn convert(
                 return Ok(());
             }
             parse_markdown(&text)
+        }
+        Format::Txt => {
+            let text = read_text(input)?;
+            // Teks polos tidak ditafsirkan sebagai Markdown: hanya dipecah menjadi paragraf.
+            let blocks = parse_plain_text(&text);
+            match to {
+                Format::Html => {
+                    std::fs::write(output, plain_blocks_to_html(&blocks))?;
+                    progress(1.0);
+                    return Ok(());
+                }
+                Format::Md => {
+                    std::fs::write(output, plain_blocks_to_markdown(&blocks))?;
+                    progress(1.0);
+                    return Ok(());
+                }
+                _ => blocks,
+            }
         }
         Format::Html => {
             let html = read_text(input)?;
@@ -86,6 +104,78 @@ fn read_text(path: &Path) -> Result<String, ConvError> {
     let mut text = String::new();
     std::fs::File::open(path)?.read_to_string(&mut text)?;
     Ok(text)
+}
+
+// ---------- Teks polos -> blok ----------
+
+/// Paragraf dipisah baris kosong; baris dalam satu paragraf dipertahankan sebagai `\n`.
+fn parse_plain_text(text: &str) -> Vec<Block> {
+    let mut blocks = Vec::new();
+    let mut para: Vec<&str> = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() {
+            if !para.is_empty() {
+                blocks.push(Block::Paragraph(para.join("\n")));
+                para.clear();
+            }
+        } else {
+            para.push(line);
+        }
+    }
+    if !para.is_empty() {
+        blocks.push(Block::Paragraph(para.join("\n")));
+    }
+    blocks
+}
+
+fn escape_html(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+fn plain_blocks_to_html(blocks: &[Block]) -> String {
+    let mut out = String::new();
+    for block in blocks {
+        if let Block::Paragraph(t) = block {
+            out.push_str("<p>");
+            out.push_str(&escape_html(t).replace('\n', "<br>\n"));
+            out.push_str("</p>\n");
+        }
+    }
+    out
+}
+
+/// Escape karakter Markdown agar teks tampil apa adanya.
+fn plain_blocks_to_markdown(blocks: &[Block]) -> String {
+    let mut out = String::new();
+    for block in blocks {
+        if let Block::Paragraph(t) = block {
+            for (n, line) in t.split('\n').enumerate() {
+                if n > 0 {
+                    // Hard break CommonMark: garis miring terbalik di akhir baris.
+                    out.push_str("\\\n");
+                }
+                // Penanda blok di awal tiap baris (judul, daftar, daftar bernomor) juga di-escape.
+                let digits = line.chars().take_while(char::is_ascii_digit).count();
+                let marker = if line.starts_with(['#', '-', '+', '=']) {
+                    Some(0)
+                } else if digits > 0 && line[digits..].starts_with(['.', ')']) {
+                    Some(digits)
+                } else {
+                    None
+                };
+                for (i, c) in line.char_indices() {
+                    if Some(i) == marker
+                        || matches!(c, '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '|' | '~' | '&')
+                    {
+                        out.push('\\');
+                    }
+                    out.push(c);
+                }
+            }
+            out.push_str("\n\n");
+        }
+    }
+    out
 }
 
 // ---------- Markdown -> HTML ----------
@@ -556,7 +646,15 @@ fn write_docx(blocks: &[Block], output: &Path) -> Result<(), ConvError> {
                 )
             }
             Block::Paragraph(text) => {
-                docx.add_paragraph(Paragraph::new().add_run(Run::new().add_text(text.as_str())))
+                // Baris dalam paragraf dipisah break baris (bukan paragraf baru).
+                let mut run = Run::new();
+                for (i, line) in text.split('\n').enumerate() {
+                    if i > 0 {
+                        run = run.add_break(docx_rs::BreakType::TextWrapping);
+                    }
+                    run = run.add_text(line);
+                }
+                docx.add_paragraph(Paragraph::new().add_run(run))
             }
             Block::Quote(text) => docx.add_paragraph(
                 Paragraph::new().add_run(Run::new().add_text(text.as_str()).italic()),
@@ -747,10 +845,10 @@ fn write_pdf(blocks: &[Block], output: &Path, title: &str) -> Result<(), ConvErr
                 if text.trim().is_empty() {
                     continue;
                 }
-                doc.push(elements::Paragraph::new(StyledString::new(
-                    text.clone(),
-                    body_style,
-                )));
+                // Satu elemen per baris agar pemisah baris tetap terlihat.
+                for line in text.split('\n') {
+                    doc.push(elements::Paragraph::new(StyledString::new(line.to_string(), body_style)));
+                }
                 doc.push(elements::Break::new(0.7));
             }
             Block::Quote(text) => {
@@ -915,10 +1013,72 @@ fn read_docx(path: &Path) -> Result<Vec<Block>, ConvError> {
         .by_name("word/document.xml")
         .map_err(|e| ConvError::Doc(format!("Bagian document.xml tidak ditemukan: {e}")))?
         .read_to_string(&mut xml)?;
-    parse_docx_xml(&xml)
+    // numbering.xml opsional: tanpa itu semua daftar dianggap bullet.
+    let mut numbering_xml = String::new();
+    let has_numbering = match archive.by_name("word/numbering.xml") {
+        Ok(mut f) => f.read_to_string(&mut numbering_xml).is_ok(),
+        Err(_) => false,
+    };
+    let numbering = if has_numbering { parse_numbering(&numbering_xml) } else { HashMap::new() };
+    parse_docx_xml(&xml, &numbering)
 }
 
-fn parse_docx_xml(xml: &str) -> Result<Vec<Block>, ConvError> {
+/// Peta `numId:ilvl` -> daftar bernomor? (numFmt selain `bullet`/`none`).
+fn parse_numbering(xml: &str) -> HashMap<String, bool> {
+    use quick_xml::events::Event;
+    let mut reader = quick_xml::Reader::from_str(xml);
+    // abstractNumId -> (ilvl -> ordered)
+    let mut abstracts: HashMap<String, HashMap<String, bool>> = HashMap::new();
+    let mut nums: Vec<(String, String)> = Vec::new();
+    let mut cur_abs: Option<String> = None;
+    let mut cur_lvl: Option<String> = None;
+    let mut cur_num: Option<String> = None;
+    loop {
+        let (e, start) = match reader.read_event() {
+            Ok(Event::Eof) | Err(_) => break,
+            Ok(Event::Start(e)) => (e, true),
+            Ok(Event::Empty(e)) => (e, false),
+            Ok(Event::End(e)) => {
+                match e.name().as_ref() {
+                    b"w:abstractNum" => cur_abs = None,
+                    b"w:lvl" => cur_lvl = None,
+                    b"w:num" => cur_num = None,
+                    _ => {}
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        match e.name().as_ref() {
+            b"w:abstractNum" if start => cur_abs = attr_value(&e, b"w:abstractNumId"),
+            b"w:lvl" if start => cur_lvl = attr_value(&e, b"w:ilvl"),
+            b"w:num" if start => cur_num = attr_value(&e, b"w:numId"),
+            b"w:numFmt" => {
+                if let (Some(a), Some(l), Some(fmt)) = (&cur_abs, &cur_lvl, attr_value(&e, b"w:val")) {
+                    let ordered = fmt != "bullet" && fmt != "none";
+                    abstracts.entry(a.clone()).or_default().insert(l.clone(), ordered);
+                }
+            }
+            b"w:abstractNumId" => {
+                if let (Some(n), Some(a)) = (&cur_num, attr_value(&e, b"w:val")) {
+                    nums.push((n.clone(), a));
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut map = HashMap::new();
+    for (num, abs) in nums {
+        if let Some(levels) = abstracts.get(&abs) {
+            for (lvl, ordered) in levels {
+                map.insert(format!("{num}:{lvl}"), *ordered);
+            }
+        }
+    }
+    map
+}
+
+fn parse_docx_xml(xml: &str, numbering: &HashMap<String, bool>) -> Result<Vec<Block>, ConvError> {
     use quick_xml::events::Event;
 
     let mut reader = quick_xml::Reader::from_str(xml);
@@ -931,6 +1091,9 @@ fn parse_docx_xml(xml: &str) -> Result<Vec<Block>, ConvError> {
     let mut in_text = false;
     let mut ordered: Option<bool> = None;
     let mut in_list_item = false;
+    let mut num_id: Option<String> = None;
+    let mut ilvl = String::from("0");
+    let mut style_ordered: Option<bool> = None;
     // Tabel: sel berisi beberapa paragraf; tabel bersarang dibaca sebagai bagian sel terluar.
     let mut table_depth = 0usize;
     let mut rows: Vec<Vec<String>> = Vec::new();
@@ -946,12 +1109,20 @@ fn parse_docx_xml(xml: &str) -> Result<Vec<Block>, ConvError> {
                     in_paragraph = true;
                     text.clear();
                     heading = None;
+                    num_id = None;
+                    ilvl = String::from("0");
+                    style_ordered = None;
                 }
                 b"w:pStyle" => {
                     if let Some(value) = attr_value(&e, b"w:val") {
                         heading = style_heading(&value);
                         if value == "ListParagraph" || value.starts_with("List") {
                             in_list_item = true;
+                        }
+                        if value.starts_with("ListNumber") {
+                            style_ordered = Some(true);
+                        } else if value.starts_with("ListBullet") {
+                            style_ordered = Some(false);
                         }
                     }
                 }
@@ -976,9 +1147,16 @@ fn parse_docx_xml(xml: &str) -> Result<Vec<Block>, ConvError> {
                         if value == "ListParagraph" || value.starts_with("List") {
                             in_list_item = true;
                         }
+                        if value.starts_with("ListNumber") {
+                            style_ordered = Some(true);
+                        } else if value.starts_with("ListBullet") {
+                            style_ordered = Some(false);
+                        }
                     }
                 }
                 b"w:numPr" => in_list_item = true,
+                b"w:numId" => num_id = attr_value(&e, b"w:val"),
+                b"w:ilvl" => ilvl = attr_value(&e, b"w:val").unwrap_or_else(|| "0".into()),
                 b"w:tab" => text.push('\t'),
                 b"w:br" | b"w:cr" => text.push('\n'),
                 _ => {}
@@ -1004,7 +1182,11 @@ fn parse_docx_xml(xml: &str) -> Result<Vec<Block>, ConvError> {
                                 cell.push_str(t);
                             }
                         } else {
-                            push_docx_paragraph(&mut blocks, text.trim(), heading, in_list_item, &mut ordered);
+                            let kind = num_id
+                                .as_ref()
+                                .and_then(|n| numbering.get(&format!("{n}:{ilvl}")).copied())
+                                .or(style_ordered);
+                            push_docx_paragraph(&mut blocks, text.trim(), heading, in_list_item, kind, &mut ordered);
                         }
                     }
                     in_paragraph = false;
@@ -1034,6 +1216,7 @@ fn push_docx_paragraph(
     text: &str,
     heading: Option<u8>,
     in_list_item: bool,
+    list_kind: Option<bool>,
     ordered: &mut Option<bool>,
 ) {
     if text.is_empty() {
@@ -1045,7 +1228,9 @@ fn push_docx_paragraph(
         return;
     }
     if in_list_item {
-        let kind = *ordered.get_or_insert(false);
+        // Jenis dari numbering.xml/gaya bila diketahui; jika tidak, ikuti item sebelumnya (default bullet).
+        let kind = list_kind.unwrap_or(ordered.unwrap_or(false));
+        *ordered = Some(kind);
         let same = matches!(
             blocks.last(),
             Some(Block::List { ordered, .. }) if *ordered == kind
@@ -1115,7 +1300,7 @@ pub fn soffice_path() -> Option<std::path::PathBuf> {
 
 /// DOCX -> PDF lewat LibreOffice headless agar tata letak asli (tabel, gambar, jarak) terjaga.
 /// Bekerja di folder sementara terpisah, jadi tidak pernah menimpa berkas milik pengguna.
-pub fn convert_with_libreoffice(input: &Path, output: &Path, to: Format) -> Result<(), ConvError> {
+pub fn convert_with_libreoffice(input: &Path, output: &Path, to: Format, cancel: &CancelToken) -> Result<(), ConvError> {
     if to != Format::Pdf {
         return Err(ConvError::Doc("Target tidak didukung oleh LibreOffice".into()));
     }
@@ -1132,7 +1317,7 @@ pub fn convert_with_libreoffice(input: &Path, output: &Path, to: Format) -> Resu
         cmd.arg("--headless")
             .arg("--norestore")
             .arg("--nolockcheck")
-            .arg(format!("-env:UserInstallation=file:///{}", profile.to_string_lossy().replace('\\', "/").trim_start_matches('/')))
+            .arg(format!("-env:UserInstallation={}", file_url(&profile)))
             .args(["--convert-to", "pdf:writer_pdf_Export", "--outdir"])
             .arg(&work)
             .arg(input)
@@ -1144,9 +1329,38 @@ pub fn convert_with_libreoffice(input: &Path, output: &Path, to: Format) -> Resu
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
-        let status = cmd
-            .status()
+        let mut child = cmd
+            .spawn()
             .map_err(|e| ConvError::LibreOfficeFailed(format!("Gagal menjalankan LibreOffice: {e}")))?;
+        // Jangan `status()`: soffice bisa menggantung. Poll agar pembatalan & batas waktu berlaku.
+        let size = std::fs::metadata(input).map(|m| m.len()).unwrap_or(0);
+        let deadline = std::time::Instant::now() + lo_timeout(size);
+        let status = loop {
+            if let Some(st) = child.try_wait()? {
+                break st;
+            }
+            if cancel.load(Ordering::Relaxed) || std::time::Instant::now() >= deadline {
+                // Windows: soffice.exe hanya peluncur; soffice.bin anaknya. Matikan seluruh pohon dulu.
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    let _ = Command::new("taskkill")
+                        .args(["/T", "/F", "/PID", &child.id().to_string()])
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+                        .status();
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(ConvError::Cancelled);
+                }
+                return Err(ConvError::LibreOfficeFailed("LibreOffice tidak merespons (batas waktu habis)".into()));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        };
         if !status.success() {
             return Err(ConvError::LibreOfficeFailed("LibreOffice mengembalikan status gagal".into()));
         }
@@ -1162,6 +1376,26 @@ pub fn convert_with_libreoffice(input: &Path, output: &Path, to: Format) -> Resu
     })();
     let _ = std::fs::remove_dir_all(&work);
     result
+}
+
+/// Batas waktu LibreOffice: 120 dtk + 30 dtk per MB input, maksimal 10 menit.
+fn lo_timeout(bytes: u64) -> std::time::Duration {
+    let mb = bytes.div_ceil(1024 * 1024);
+    std::time::Duration::from_secs((120 + 30 * mb).min(600))
+}
+
+/// URL `file:///` dengan percent-encoding (spasi, non-ASCII) untuk argumen `-env:UserInstallation`.
+fn file_url(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let mut out = String::from("file:///");
+    for b in raw.trim_start_matches('/').bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'/' | b':' | b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 fn nanos() -> u128 {
@@ -1385,5 +1619,80 @@ mod tests {
         let text = blocks_to_text(&blocks);
         assert!(text.contains("Judul"), "teks judul hilang: {text}");
         assert!(text.contains("Paragraf uji"), "teks paragraf hilang: {text}");
+    }
+
+    #[test]
+    fn teks_polos_tidak_ditafsirkan_sebagai_markdown() {
+        let blocks = parse_plain_text("# bukan judul\nbaris dua\r\n\r\n<b>x</b> & *y*\n");
+        assert_eq!(blocks.len(), 2, "blok: {blocks:?}");
+        assert_eq!(blocks[0], Block::Paragraph("# bukan judul\nbaris dua".into()));
+        let html = plain_blocks_to_html(&blocks);
+        assert!(html.contains("<p># bukan judul<br>\nbaris dua</p>"), "html: {html}");
+        assert!(html.contains("<p>&lt;b&gt;x&lt;/b&gt; &amp; *y*</p>"), "html: {html}");
+        let md = plain_blocks_to_markdown(&blocks);
+        assert!(md.starts_with("\\# bukan judul\\\nbaris dua"), "md: {md}");
+        assert!(md.contains("\\*y\\*"), "md: {md}");
+        assert!(md.contains("\\&"), "& di-escape: {md}");
+        assert!(!matches!(parse_markdown(&md)[0], Block::Heading(..)), "md: {md}");
+        // Baris lanjutan yang mirip daftar tidak menjadi daftar; hard break dan entitas tetap teks.
+        let md = plain_blocks_to_markdown(&parse_plain_text("satu\n- dua &amp;"));
+        let html = markdown_to_html(&md);
+        assert!(html.contains("satu<br />\n- dua &amp;amp;"), "html: {html}");
+    }
+
+    #[test]
+    fn baris_teks_polos_dipertahankan_di_docx_dan_pdf() {
+        let dir = tempfile::tempdir().unwrap();
+        let txt = dir.path().join("a.txt");
+        std::fs::write(&txt, "baris satu\nbaris dua\n").unwrap();
+        let docx = dir.path().join("a.docx");
+        let cancel = CancelToken::default();
+        convert(&txt, &docx, Format::Txt, Format::Docx, &cancel, &|_| {}).unwrap();
+        let mut xml = String::new();
+        zip::ZipArchive::new(std::fs::File::open(&docx).unwrap())
+            .unwrap()
+            .by_name("word/document.xml")
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        assert!(xml.contains("textWrapping"), "break baris hilang");
+        let pdf = dir.path().join("a.pdf");
+        if convert(&txt, &pdf, Format::Txt, Format::Pdf, &cancel, &|_| {}).is_ok() {
+            assert!(std::fs::read(&pdf).unwrap().starts_with(b"%PDF"));
+        }
+    }
+
+    #[test]
+    fn batas_waktu_libreoffice_bertambah_dengan_ukuran() {
+        assert_eq!(lo_timeout(0).as_secs(), 120);
+        assert_eq!(lo_timeout(2 * 1024 * 1024).as_secs(), 180);
+        assert_eq!(lo_timeout(1 << 40).as_secs(), 600);
+    }
+
+    #[test]
+    fn daftar_bernomor_docx_dari_numbering() {
+        let numbering = parse_numbering(
+            r#"<w:numbering><w:abstractNum w:abstractNumId="7"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum>
+            <w:abstractNum w:abstractNumId="8"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum>
+            <w:num w:numId="1"><w:abstractNumId w:val="7"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="8"/></w:num></w:numbering>"#,
+        );
+        let item = |id: &str, t: &str| {
+            format!(r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="{id}"/></w:numPr></w:pPr><w:r><w:t>{t}</w:t></w:r></w:p>"#)
+        };
+        let xml = format!("<w:document><w:body>{}{}{}</w:body></w:document>", item("1", "a"), item("1", "b"), item("2", "c"));
+        let blocks = parse_docx_xml(&xml, &numbering).unwrap();
+        assert_eq!(
+            blocks,
+            vec![
+                Block::List { ordered: true, items: vec!["a".into(), "b".into()] },
+                Block::List { ordered: false, items: vec!["c".into()] },
+            ]
+        );
+    }
+
+    #[test]
+    fn url_profil_libreoffice_di_encode() {
+        let u = file_url(Path::new("/tmp/data saya/café"));
+        assert_eq!(u, "file:///tmp/data%20saya/caf%C3%A9");
     }
 }

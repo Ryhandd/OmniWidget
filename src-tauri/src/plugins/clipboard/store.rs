@@ -50,6 +50,11 @@ pub fn load_all(st: &Storage, sealer: &Sealer) -> Result<Vec<Item>, String> {
         .collect())
 }
 
+/// Jumlah baris tersimpan (termasuk yang tak bisa dibuka dengan kunci saat ini).
+pub fn count(st: &Storage) -> Result<usize, String> {
+    st.with_conn(|c| c.query_row("SELECT COUNT(*) FROM clip_items", [], |r| r.get::<_, i64>(0)).map(|n| n as usize).map_err(e2s))
+}
+
 pub fn wipe(st: &Storage) -> Result<(), String> {
     st.with_conn(|c| c.execute("DELETE FROM clip_items", []).map(|_| ()).map_err(e2s))
 }

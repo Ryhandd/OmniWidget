@@ -50,6 +50,7 @@ pub fn routes() -> Vec<Route> {
         (Docx, Md), (Docx, Html), (Docx, Txt),
         (Md, Docx), (Md, Html), (Md, Pdf),
         (Html, Md), (Html, Docx), (Html, Txt), (Html, Pdf),
+        (Txt, Docx), (Txt, Html), (Txt, Pdf), (Txt, Md),
     ] {
         v.push(Route { from: f, to: t, engine: Engine::Doc });
     }

@@ -169,7 +169,8 @@ pub fn spawn_memory_guard(app: AppHandle) {
 // ---------------------------------------------------------------- Commands
 
 /// Satu sampel ringan (UI memanggil 1x/detik HANYA saat tab terlihat).
-#[tauri::command]
+/// `async`: semua command berat di sini jalan di luar main thread agar UI tidak tersendat.
+#[tauri::command(async)]
 pub fn sysmon_sample(state: State<'_, SysState>) -> Result<Sample, String> {
     let mut g = state.sys.lock().unwrap();
     let sys = ensure(&mut g)?;
@@ -188,7 +189,7 @@ pub fn sysmon_sample(state: State<'_, SysState>) -> Result<Sample, String> {
 }
 
 /// Aplikasi pemakai memori terbesar milik pengguna yang sama, dikelompokkan per nama (mis. semua chrome.exe).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn sysmon_top(state: State<'_, SysState>, limit: Option<usize>) -> Result<Vec<ProcGroup>, String> {
     let mut g = state.sys.lock().unwrap();
     let sys = ensure(&mut g)?;
@@ -221,8 +222,9 @@ pub fn sysmon_top(state: State<'_, SysState>, limit: Option<usize>) -> Result<Ve
 }
 
 /// Tutup proses terpilih. Sopan dulu (Windows: taskkill tanpa /F = WM_CLOSE; Unix: SIGTERM); `force` = paksa.
-/// Proses terproteksi, milik pengguna lain, atau OmniWidget sendiri selalu ditolak.
-#[tauri::command]
+/// Proses terproteksi, milik pengguna lain, atau OmniWidget sendiri selalu ditolak. Semua dicek dulu
+/// sebelum ada yang ditutup, jadi error tidak pernah datang setelah sebagian proses sudah tertutup.
+#[tauri::command(async)]
 pub fn sysmon_close(state: State<'_, SysState>, pids: Vec<u32>, force: bool) -> Result<usize, String> {
     let mut g = state.sys.lock().unwrap();
     let sys = ensure(&mut g)?;
@@ -237,8 +239,7 @@ pub fn sysmon_close(state: State<'_, SysState>, pids: Vec<u32>, force: bool) -> 
         sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[p]), false, ProcessRefreshKind::nothing().with_user(UpdateKind::OnlyIfNotSet));
         sys.process(p).and_then(|x| x.user_id().cloned())
     });
-    let mut closed = 0;
-    for pid in wanted {
+    for &pid in &wanted {
         let Some(p) = sys.process(pid) else { continue };
         if Some(pid) == me || is_protected(&p.name().to_string_lossy()) {
             return Err(format!("{} dilindungi dan tidak boleh ditutup", p.name().to_string_lossy()));
@@ -248,6 +249,10 @@ pub fn sysmon_close(state: State<'_, SysState>, pids: Vec<u32>, force: bool) -> 
                 return Err("Hanya aplikasi milik pengguna ini yang boleh ditutup".into());
             }
         }
+    }
+    let mut closed = 0;
+    for pid in wanted {
+        let Some(p) = sys.process(pid) else { continue };
         let ok = if force {
             p.kill()
         } else {
@@ -274,7 +279,7 @@ pub fn sysmon_close(state: State<'_, SysState>, pids: Vec<u32>, force: bool) -> 
 }
 
 /// Tingkat A: kosongkan cache OmniWidget + kembalikan heap ke OS. Laporan = RSS proses inti sebelum/sesudah.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn sysmon_trim_self(app: AppHandle, state: State<'_, SysState>) -> Result<TrimReport, String> {
     let mut g = state.sys.lock().unwrap();
     let before = self_rss(ensure(&mut g)?);

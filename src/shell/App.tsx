@@ -186,6 +186,9 @@ export function App() {
       .then((s) => {
         if (s.mode === 'expanded') setPhase('open');
         if (s.islandBehavior === 'island_auto_open') setIslandBehavior('auto');
+        // Migrasi: versi lama hanya menyimpan pilihan "auto" di localStorage -> salin sekali ke Rust.
+        else if (read('omniwidget.island.behavior') === 'auto')
+          bridge.invoke('shell_set_island_behavior', { behavior: 'island_auto_open' }).catch(() => {});
       })
       .catch(() => {});
     document.documentElement.dataset.island = phaseRef.current;

@@ -38,6 +38,8 @@ pub struct JobRegistry {
     jobs: Mutex<HashMap<String, JobHandle>>,
     gate: Arc<Semaphore>,
     seq: AtomicU64,
+    /// Unik per peluncuran: nama `.part` sisa sesi lama tidak pernah dipakai ulang.
+    nonce: String,
 }
 
 impl JobRegistry {
@@ -46,6 +48,13 @@ impl JobRegistry {
             jobs: Mutex::new(HashMap::new()),
             gate: Arc::new(Semaphore::new(concurrency.max(1))),
             seq: AtomicU64::new(1),
+            nonce: format!(
+                "{:x}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            ),
         }
     }
 
@@ -54,7 +63,7 @@ impl JobRegistry {
     }
 
     pub fn register(&self) -> JobHandle {
-        let id = format!("job-{}", self.seq.fetch_add(1, Ordering::Relaxed));
+        let id = format!("job-{}-{}", self.nonce, self.seq.fetch_add(1, Ordering::Relaxed));
         let handle = JobHandle {
             id: id.clone(),
             cancel: Arc::new(AtomicBool::new(false)),

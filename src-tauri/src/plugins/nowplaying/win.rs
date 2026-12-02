@@ -1,6 +1,6 @@
 //! Implementasi Windows: SMTC + Core Audio. Semua state COM hidup di satu thread pekerja.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::Serialize;
@@ -16,7 +16,6 @@ use windows::Media::Control::{
 };
 use windows::Media::MediaPlaybackAutoRepeatMode;
 use windows::Storage::Streams::DataReader;
-use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
     eMultimedia, eRender, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator,
     ISimpleAudioVolume, MMDeviceEnumerator,
@@ -416,24 +415,17 @@ async fn control(
 
 // ---------------------------------------------------------------- Volume (Core Audio)
 
+// Hanya volume sesi audio Spotify; volume sistem tidak pernah disentuh diam-diam.
+// Sesi belum ada (Spotify belum mengeluarkan suara) = None / error, UI menyembunyikan slider.
 fn volume_get() -> Option<f32> {
-    unsafe {
-        if let Some(v) = session_volume(|v| v.GetMasterVolume()) {
-            return Some(v.clamp(0.0, 1.0));
-        }
-        endpoint_volume()?.GetMasterVolumeLevelScalar().ok().map(|v| v.clamp(0.0, 1.0))
-    }
+    unsafe { session_volume(|v| v.GetMasterVolume()).map(|v| v.clamp(0.0, 1.0)) }
 }
 
 fn volume_set(level: f32) -> Result<f32, String> {
     let level = level.clamp(0.0, 1.0);
     unsafe {
-        if let Some(()) = session_volume(|v| v.SetMasterVolume(level, std::ptr::null())) {
-            return Ok(level);
-        }
-        let ep = endpoint_volume().ok_or("Tidak menemukan perangkat audio aktif")?;
-        ep.SetMasterVolumeLevelScalar(level, std::ptr::null())
-            .map_err(|e| format!("Gagal mengatur volume sistem: {e}"))?;
+        session_volume(|v| v.SetMasterVolume(level, std::ptr::null()))
+            .ok_or("Sesi audio Spotify tidak ditemukan; putar lagu dulu")?;
         Ok(level)
     }
 }
@@ -441,7 +433,10 @@ fn volume_set(level: f32) -> Result<f32, String> {
 unsafe fn session_volume<T>(
     f: impl FnOnce(&ISimpleAudioVolume) -> windows::core::Result<T>,
 ) -> Option<T> {
-    let pid = spotify_pid()?;
+    let pids = spotify_pids();
+    if pids.is_empty() {
+        return None;
+    }
     let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
     let device = enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()?;
     let mgr: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None).ok()?;
@@ -450,7 +445,8 @@ unsafe fn session_volume<T>(
     for i in 0..count as i32 {
         let Ok(control) = sessions.GetSession(i) else { continue };
         let Ok(control2) = control.cast::<IAudioSessionControl2>() else { continue };
-        if control2.GetProcessId().ok() != Some(pid) {
+        // Spotify multi-proses: sesi audio biasanya milik proses anak, bukan proses utama.
+        if !control2.GetProcessId().is_ok_and(|p| pids.contains(&p)) {
             continue;
         }
         let Ok(vol) = control.cast::<ISimpleAudioVolume>() else { continue };
@@ -459,21 +455,16 @@ unsafe fn session_volume<T>(
     None
 }
 
-unsafe fn endpoint_volume() -> Option<IAudioEndpointVolume> {
-    let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
-    let device = enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()?;
-    device.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).ok()
-}
-
-fn spotify_pid() -> Option<u32> {
+fn spotify_pids() -> HashSet<u32> {
     let Ok(mut sys) = sysinfo::System::new() else {
-        return None;
+        return HashSet::new();
     };
     sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
-    sys.processes().iter().find_map(|(pid, p)| {
-        let name = p.name().to_string_lossy().to_lowercase();
-        name.starts_with("spotify").then(|| pid.as_u32())
-    })
+    sys.processes()
+        .iter()
+        .filter(|(_, p)| p.name().to_string_lossy().to_lowercase().starts_with("spotify"))
+        .map(|(pid, _)| pid.as_u32())
+        .collect()
 }
 
 // ---------------------------------------------------------------- Command Tauri

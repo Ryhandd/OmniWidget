@@ -26,7 +26,8 @@ export default function SysmonModule() {
         cpu.current = [...cpu.current, x.cpu].slice(-N);
         mem.current = [...mem.current, (x.memUsed / x.memTotal) * 100].slice(-N);
         setS(x);
-      }).catch((e) => setErr(String(e)));
+        setErr(''); // sampel berhasil: galat lama tidak lagi relevan
+      }).catch((e) => { if (alive) setErr(String(e)); });
     void tick();
     const t = setInterval(tick, 1000);
     return () => { alive = false; clearInterval(t); bridge.invoke('sysmon_stop').catch(() => {}); };
@@ -91,6 +92,9 @@ function TopApps() {
   const [step, setStep] = useState<'idle' | 'confirm' | 'force'>('idle');
   const [msg, setMsg] = useState('');
 
+  const recheck = useRef<number | undefined>(undefined);
+  useEffect(() => () => clearTimeout(recheck.current), []); // unmount: batalkan cek ulang 2,5 dtk
+
   // Enumerasi proses paling mahal: 3 dtk, hanya saat panel ini terbuka.
   useEffect(() => {
     let alive = true;
@@ -109,7 +113,8 @@ function TopApps() {
       setMsg(`${n} proses ${force ? 'dipaksa tutup' : 'diminta tutup'}.`);
       if (!force) {
         // Aplikasi yang menolak (mis. ada dokumen belum disimpan) tetap hidup: tawarkan paksa tutup.
-        setTimeout(async () => {
+        clearTimeout(recheck.current);
+        recheck.current = window.setTimeout(async () => {
           const now = await bridge.invoke<Group[]>('sysmon_top', { limit: 30 }).catch(() => []);
           const still = now.filter((g) => sel.has(g.name));
           if (still.length) { setStep('force'); setMsg(`${still.map((g) => g.name).join(', ')} masih berjalan (mungkin menunggu simpan).`); }

@@ -87,22 +87,33 @@ impl ClipboardHandler for Handler {
 }
 
 /// Jalankan watcher di thread sendiri (resident, TDD 5.3). `start_watch` memblokir; bila berhenti karena
-/// galat dicoba lagi dengan jeda yang makin panjang, lalu menyerah (riwayat yang ada tetap berfungsi).
+/// galat dicoba lagi dengan jeda yang makin panjang (maks 30 dtk), tanpa pernah menyerah.
 pub fn spawn(st: ClipState) {
     let spawned = std::thread::Builder::new().name("clip-watch".into()).spawn(move || {
-        for attempt in 0..5u32 {
+        let mut attempt = 0u32;
+        loop {
             match ClipboardWatcherContext::new() {
                 Ok(mut watcher) => {
                     watcher.add_handler(Handler(st.clone()));
+                    let t = std::time::Instant::now();
                     watcher.start_watch();
+                    // Sempat berjalan lama: galat baru, mulai jeda dari awal.
+                    if t.elapsed() > Duration::from_secs(60) {
+                        attempt = 0;
+                    }
                 }
                 Err(e) => eprintln!("[omniwidget] clipboard: watcher gagal dibuat: {e}"),
             }
-            std::thread::sleep(Duration::from_secs(2u64 << attempt));
+            std::thread::sleep(retry_delay(attempt));
+            attempt = attempt.saturating_add(1);
         }
-        eprintln!("[omniwidget] clipboard: watcher berhenti; perubahan clipboard tidak lagi direkam");
     });
     if let Err(e) = spawned {
         eprintln!("[omniwidget] clipboard: gagal menjalankan thread watcher: {e}");
     }
+}
+
+/// 2, 4, 8, 16, lalu 30 dtk seterusnya.
+fn retry_delay(attempt: u32) -> Duration {
+    Duration::from_secs((2u64 << attempt.min(4)).min(30))
 }
