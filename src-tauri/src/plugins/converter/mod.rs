@@ -153,12 +153,22 @@ pub async fn converter_open(path: String, reveal: bool) -> Result<(), ConvError>
     if !p.exists() {
         return Err(ConvError::InputMissing(path));
     }
+    // Hanya buka folder atau berkas berformat output konverter: jangan pernah menjalankan .exe/.bat dsb.
+    if !reveal && p.is_file() && !is_output_file(&p) {
+        return Err(ConvError::UnknownFormat);
+    }
     let target = if reveal && p.is_file() {
         p.parent().map(Path::to_path_buf).unwrap_or(p)
     } else {
         p
     };
     open::that_detached(&target).map_err(|e| ConvError::Io(e))
+}
+
+/// Ekstensi berkas termasuk salah satu format hasil konversi?
+fn is_output_file(p: &Path) -> bool {
+    let Some(ext) = p.extension().and_then(|e| e.to_str()) else { return false };
+    formats::routes().iter().any(|r| r.to.ext().eq_ignore_ascii_case(ext))
 }
 
 #[tauri::command]
@@ -347,7 +357,7 @@ fn execute(
         }
         Engine::LibreOffice => {
             // Gagal (profil terkunci, input rusak, dll) -> jatuh ke engine bawaan, bukan error mentah.
-            if doc::convert_with_libreoffice(&plan.input, &part, plan.to).is_err() {
+            if doc::convert_with_libreoffice(&plan.input, &part, plan.to, cancel).is_err() {
                 let _ = std::fs::remove_file(&part);
                 if cancel.load(Ordering::SeqCst) {
                     return Err(ConvError::Cancelled);

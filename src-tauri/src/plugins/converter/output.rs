@@ -35,8 +35,22 @@ pub fn sanitize_stem(raw: &str) -> String {
     let limited = limited.trim_end().to_string();
     if limited.is_empty() {
         "output".to_string()
+    } else if is_windows_reserved(&limited) {
+        format!("_{limited}")
     } else {
         limited
+    }
+}
+
+/// Nama perangkat Windows (CON, NUL, COM1, ...) tidak boleh dipakai, termasuk dengan ekstensi.
+fn is_windows_reserved(name: &str) -> bool {
+    let base = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    match base.as_str() {
+        "CON" | "PRN" | "AUX" | "NUL" => true,
+        b if b.len() == 4 && (b.starts_with("COM") || b.starts_with("LPT")) => {
+            matches!(b.as_bytes()[3], b'1'..=b'9')
+        }
+        _ => false,
     }
 }
 
@@ -145,6 +159,17 @@ mod tests {
         assert_eq!(sanitize_stem("ok.v2"), "ok.v2");
         assert_eq!(sanitize_stem(&"x".repeat(500)).chars().count(), MAX_STEM_CHARS);
         assert!(!sanitize_stem("a\nb\tc").contains(['\n', '\t']));
+    }
+
+    #[test]
+    fn nama_cadangan_windows_diberi_awalan() {
+        assert_eq!(sanitize_stem("CON"), "_CON");
+        assert_eq!(sanitize_stem("nul"), "_nul");
+        assert_eq!(sanitize_stem("com1.tar"), "_com1.tar");
+        assert_eq!(sanitize_stem("Lpt9"), "_Lpt9");
+        assert_eq!(sanitize_stem("com0"), "com0");
+        assert_eq!(sanitize_stem("console"), "console");
+        assert_eq!(sanitize_stem("auxiliary.v1"), "auxiliary.v1");
     }
 
     #[test]

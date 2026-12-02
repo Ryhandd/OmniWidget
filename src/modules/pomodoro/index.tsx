@@ -64,15 +64,34 @@ function minutesOf(c: PomoConfig, p: 'focus' | 'short' | 'long') {
   return p === 'focus' ? c.focusMin : p === 'short' ? c.shortMin : c.longMin;
 }
 
+const MAX: Partial<Record<keyof PomoConfig, number>> = { focusMin: 180, shortMin: 60, longMin: 120, longEvery: 12 };
+const clampNum = (v: string, max: number) => Math.max(1, Math.min(max, Math.round(Number(v)) || 1));
+
 function Config({ cfg }: { cfg: PomoConfig }) {
   const [f, setF] = useState(cfg);
+  // Teks mentah selama mengetik (boleh kosong/di luar batas); dijepit saat blur atau Simpan.
+  const [raw, setRaw] = useState<Partial<Record<keyof PomoConfig, string>>>({});
+  const settled = (): PomoConfig => {
+    const out = { ...f };
+    for (const [k, v] of Object.entries(raw) as Array<[keyof PomoConfig, string]>) (out as Record<string, unknown>)[k] = clampNum(v, MAX[k] ?? 999);
+    return out;
+  };
+  const commit = (k: keyof PomoConfig) => {
+    const v = raw[k];
+    if (v === undefined) return;
+    setF({ ...f, [k]: clampNum(v, MAX[k] ?? 999) });
+    const { [k]: _, ...rest } = raw;
+    setRaw(rest);
+  };
   const num = (k: keyof PomoConfig, label: string, max: number) => (
     <label>{label}
-      <input class="field" type="number" min={1} max={max} value={f[k] as number}
-        onInput={(e) => setF({ ...f, [k]: Math.max(1, Math.min(max, Number((e.target as HTMLInputElement).value) || 1)) })} />
+      <input class="field" type="number" min={1} max={max} value={raw[k] ?? (f[k] as number)}
+        onInput={(e) => setRaw({ ...raw, [k]: (e.target as HTMLInputElement).value })}
+        onBlur={() => commit(k)} />
     </label>
   );
-  const dirty = JSON.stringify(f) !== JSON.stringify(cfg);
+  const next = settled();
+  const dirty = JSON.stringify(next) !== JSON.stringify(cfg);
   return (
     <div class="pomo__cfg">
       {num('focusMin', 'Fokus (menit)', 180)}
@@ -83,7 +102,7 @@ function Config({ cfg }: { cfg: PomoConfig }) {
         <input type="checkbox" checked={f.autoStart} onChange={(e) => setF({ ...f, autoStart: (e.target as HTMLInputElement).checked })} />
         Mulai fase berikut otomatis
       </label>
-      <button type="button" class="btn" disabled={!dirty} onClick={() => pomo.setConfig(f)}>Simpan</button>
+      <button type="button" class="btn" disabled={!dirty} onClick={() => { setF(next); setRaw({}); void pomo.setConfig(next); }}>Simpan</button>
     </div>
   );
 }

@@ -3,6 +3,7 @@
 //! dan dibuang begitu overlay ditutup. WebView hanya menerima potongan 15x15 (900 byte) untuk loupe.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -32,6 +33,8 @@ pub struct CaptureState {
     recent: Mutex<VecDeque<[u8; 3]>>,
     main_was_visible: Mutex<bool>,
     mode: Mutex<Option<String>>,
+    /// Token sesi capture terakhir yang memesan `mode`; galat hanya membersihkan sesi miliknya sendiri.
+    session: AtomicU64,
 }
 
 fn err<E: std::fmt::Display>(e: E) -> String {
@@ -79,12 +82,30 @@ impl Snap {
 /// Bersihkan semua state transien + tampilkan lagi widget. Aman dipanggil berulang.
 pub fn cleanup(app: &AppHandle) {
     let Some(st) = app.try_state::<CaptureState>() else { return };
+    // Slot `mode` dipegang sampai widget tampil lagi: capture_start berikutnya tidak melihat status
+    // tersembunyi yang basi.
+    let mode = st.mode.lock().unwrap();
+    cleanup_locked(app, &st, mode);
+}
+
+/// Isi `cleanup` dengan guard `mode` sudah dipegang; slot dilepas paling akhir.
+fn cleanup_locked(app: &AppHandle, st: &CaptureState, mut mode: std::sync::MutexGuard<'_, Option<String>>) {
     st.snap.lock().unwrap().take();
-    st.mode.lock().unwrap().take();
     if std::mem::take(&mut *st.main_was_visible.lock().unwrap()) {
         if let Some(w) = app.get_webview_window(lifecycle::MAIN) {
             let _ = w.show();
         }
+    }
+    mode.take();
+}
+
+/// `cleanup` hanya bila sesi `token` masih pemilik slot (bukan sesi lain yang menggantikan).
+/// Token dicek di bawah guard `mode` yang sama (token baru juga dibuat di bawahnya).
+fn cleanup_if_owner(app: &AppHandle, token: u64) {
+    let Some(st) = app.try_state::<CaptureState>() else { return };
+    let mode = st.mode.lock().unwrap();
+    if st.session.load(Ordering::SeqCst) == token {
+        cleanup_locked(app, &st, mode);
     }
 }
 
@@ -109,14 +130,27 @@ pub async fn capture_start(app: AppHandle, state: State<'_, CaptureState>, mode:
     if !matches!(mode.as_str(), "eyedropper" | "ruler" | "qr" | "draw") {
         return Err("Mode tidak dikenal".into());
     }
-    if let Some(w) = app.get_webview_window(OVERLAY) {
-        let _ = w.set_focus();
-        return Ok(());
-    }
+    // Pesan slot secara atomik sebelum sleep/screenshot: panggilan ganda tidak saling menimpa.
+    let token = {
+        let mut slot = state.mode.lock().unwrap();
+        if slot.is_some() {
+            drop(slot);
+            if let Some(w) = app.get_webview_window(OVERLAY) {
+                let _ = w.set_focus();
+            }
+            return Ok(());
+        }
+        *slot = Some(mode.clone());
+        state.session.fetch_add(1, Ordering::SeqCst) + 1
+    };
+    let fail = |e: String| {
+        cleanup_if_owner(&app, token);
+        e
+    };
 
     // Monitor tempat kursor berada (fallback: monitor utama).
-    let cursor = app.cursor_position().map_err(err)?;
-    let monitors = app.available_monitors().map_err(err)?;
+    let cursor = app.cursor_position().map_err(err).map_err(fail)?;
+    let monitors = app.available_monitors().map_err(err).map_err(fail)?;
     let mon = monitors
         .iter()
         .find(|m| {
@@ -124,8 +158,8 @@ pub async fn capture_start(app: AppHandle, state: State<'_, CaptureState>, mode:
             cursor.x >= p.x as f64 && cursor.y >= p.y as f64 && cursor.x < (p.x + s.width as i32) as f64 && cursor.y < (p.y + s.height as i32) as f64
         })
         .cloned()
-        .or(app.primary_monitor().map_err(err)?)
-        .ok_or("Monitor tidak ditemukan")?;
+        .or(app.primary_monitor().map_err(err).map_err(fail)?)
+        .ok_or_else(|| fail("Monitor tidak ditemukan".into()))?;
     let (pos, size, scale) = (*mon.position(), *mon.size(), mon.scale_factor());
 
     // Sembunyikan widget agar tidak ikut terekam / menutupi area ukur.
@@ -149,18 +183,11 @@ pub async fn capture_start(app: AppHandle, state: State<'_, CaptureState>, mode:
             })
         })
         .await
-        .map_err(err)?;
-        match shot {
-            Ok(img) => {
-                *state.snap.lock().unwrap() = Some(Snap { img, phys_w: size.width as f64, phys_h: size.height as f64, scale });
-            }
-            Err(e) => {
-                cleanup(&app);
-                return Err(e);
-            }
-        }
+        .map_err(err)
+        .and_then(|r| r)
+        .map_err(fail)?;
+        *state.snap.lock().unwrap() = Some(Snap { img: shot, phys_w: size.width as f64, phys_h: size.height as f64, scale });
     }
-    *state.mode.lock().unwrap() = Some(mode.clone());
 
     let init = format!("window.__OVERLAY__ = {{ mode: {:?}, scale: {} }};", mode, scale);
     let win = WebviewWindowBuilder::new(&app, OVERLAY, WebviewUrl::App("overlay.html".into()))
@@ -174,10 +201,15 @@ pub async fn capture_start(app: AppHandle, state: State<'_, CaptureState>, mode:
         .shadow(false)
         .visible(false)
         .build()
-        .map_err(|e| {
-            cleanup(&app);
-            err(e)
-        })?;
+        .map_err(|e| fail(err(e)))?;
+    // Overlay ditutup dengan cara apa pun (Esc, Alt+F4): bersihkan, tapi hanya bila sesi ini masih pemilik
+    // slot. Destroyed overlay lama bisa tiba setelah sesi baru dimulai.
+    let a = app.clone();
+    win.on_window_event(move |e| {
+        if let tauri::WindowEvent::Destroyed = e {
+            cleanup_if_owner(&a, token);
+        }
+    });
     let _ = win.set_position(PhysicalPosition::new(pos.x, pos.y));
     let _ = win.set_size(PhysicalSize::new(size.width, size.height));
     let _ = win.show();
@@ -231,7 +263,10 @@ pub async fn capture_qr(app: AppHandle, x: f64, y: f64, w: f64, h: f64) -> Resul
         g.as_ref().ok_or("Snapshot tidak ada")?.crop(x, y, w, h).ok_or("Area terlalu kecil")?
     };
     let found = tokio::task::spawn_blocking(move || crate::plugins::qr::decode_rgba(&crop)).await.map_err(err)?;
-    crate::plugins::qr::remember(&app, found.clone(), "area layar");
+    // Pindaian gagal tidak menimpa hasil sebelumnya.
+    if !found.is_empty() {
+        crate::plugins::qr::remember(&app, found.clone(), "area layar");
+    }
     Ok(found)
 }
 

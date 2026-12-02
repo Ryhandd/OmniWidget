@@ -12,7 +12,10 @@ export default function SpotifyModule() {
   if (s.phase === 'loading') {
     return (
       <div class="spo">
-        <div class={s.error ? 'spo__notice spo__notice--err' : 'muted'} role="status">{s.error ? s.error.message : 'Memuat…'}</div>
+        <div class={s.error ? 'spo__notice spo__notice--err' : 'muted'} role="status">
+          {s.error ? <span>{s.error.message}</span> : 'Memuat…'}
+          {s.error && <button type="button" class="spo__link" onClick={actions.loadStatus}>Coba lagi</button>}
+        </div>
       </div>
     );
   }

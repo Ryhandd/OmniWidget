@@ -52,32 +52,85 @@ pub fn poke(app: &AppHandle) {
     }
 }
 
+/// Tenggat masih lewat setelah `fire` (mis. DB gagal): beberapa putaran pertama langsung, lalu jeda
+/// 1, 2, 4 ... maks 30 dtk agar thread tidak berputar 100% CPU.
+fn spin_backoff(spins: u32) -> Option<Duration> {
+    if spins <= 2 {
+        return None;
+    }
+    Some(Duration::from_secs(1u64 << (spins - 3).min(5)).min(Duration::from_secs(30)))
+}
+
+/// Lama tidur sampai tenggat `due` (None = tidak ada), dibatasi `MAX_PARK`.
+fn until(due: Option<i64>, now: i64) -> Duration {
+    due.map_or(MAX_PARK, |d| Duration::from_millis((d - now).max(0) as u64).min(MAX_PARK))
+}
+
 pub fn start(app: &AppHandle) {
     let a = app.clone();
+    let mut spins = 0u32;
     let handle = std::thread::Builder::new()
         .name("scheduler".into())
         .spawn(move || loop {
             let sources: Vec<Arc<dyn Timed>> = a.state::<Scheduler>().sources.lock().unwrap().clone();
             let now = now_ms();
-            let mut next: Option<i64> = None;
-            for s in &sources {
+            let mut fired = vec![false; sources.len()];
+            for (i, s) in sources.iter().enumerate() {
+                if s.next_due(&a).is_some_and(|due| due <= now) {
+                    s.fire(&a, now);
+                    fired[i] = true;
+                }
+            }
+            // Setelah fire, sumber mungkin punya tenggat baru (sudah lewat = macet, atau di depan).
+            let now2 = now_ms();
+            let (mut stuck, mut fresh, mut next) = (false, false, None::<i64>);
+            for (i, s) in sources.iter().enumerate() {
                 match s.next_due(&a) {
-                    Some(due) if due <= now => s.fire(&a, now),
+                    // Baru jatuh tempo (belum dicoba putaran ini): jalankan segera, bukan macet.
+                    Some(due) if due <= now2 && !fired[i] => fresh = true,
+                    Some(due) if due <= now2 => stuck = true,
                     Some(due) => next = Some(next.map_or(due, |n| n.min(due))),
                     None => {}
                 }
             }
-            // Setelah fire, sumber mungkin punya tenggat baru yang sudah lewat: hitung ulang segera.
-            let now2 = now_ms();
-            if sources.iter().any(|s| s.next_due(&a).is_some_and(|d| d <= now2)) {
+            if fresh {
                 continue;
             }
-            let wait = match next {
-                Some(due) => Duration::from_millis((due - now2).max(0) as u64).min(MAX_PARK),
-                None => MAX_PARK,
-            };
-            std::thread::park_timeout(wait);
+            if stuck {
+                spins = spins.saturating_add(1);
+                match spin_backoff(spins) {
+                    None => continue,
+                    Some(wait) => {
+                        if spins == 3 {
+                            eprintln!("[omniwidget] scheduler: tenggat tidak maju setelah fire, mencoba lagi dengan jeda");
+                        }
+                        // Jeda hanya untuk sumber yang macet: jangan melewatkan tenggat sumber lain.
+                        std::thread::park_timeout(wait.min(until(next, now2)));
+                        continue;
+                    }
+                }
+            }
+            spins = 0;
+            std::thread::park_timeout(until(next, now2));
         })
         .expect("gagal menjalankan scheduler");
     *app.state::<Scheduler>().thread.lock().unwrap() = Some(handle.thread().clone());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backoff_saat_tenggat_tidak_maju() {
+        assert_eq!(spin_backoff(1), None);
+        assert_eq!(spin_backoff(2), None);
+        assert_eq!(spin_backoff(3), Some(Duration::from_secs(1)));
+        assert_eq!(spin_backoff(4), Some(Duration::from_secs(2)));
+        assert_eq!(spin_backoff(100), Some(Duration::from_secs(30)));
+        // Jeda dipotong oleh tenggat sumber lain.
+        assert_eq!(spin_backoff(100).unwrap().min(until(Some(5_000), 3_000)), Duration::from_secs(2));
+        assert_eq!(until(None, 0), MAX_PARK);
+        assert_eq!(until(Some(10), 20), Duration::ZERO);
+    }
 }

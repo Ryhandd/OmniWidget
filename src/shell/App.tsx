@@ -182,10 +182,16 @@ export function App() {
     // Polling now-playing hidup di shell: pill tetap update walau panel ciut.
     startNowPlaying();
     // Rust sumber kebenaran mode (mis. WebView di-reload saat Expanded).
-    bridge.invoke<{ mode: string; sleepAfterMin: number; islandBehavior: string }>('shell_get_state')
+    bridge.invoke<{ mode: string; sleepAfterMin: number; islandBehavior: string; islandSaved?: boolean }>('shell_get_state')
       .then((s) => {
         if (s.mode === 'expanded') setPhase('open');
         if (s.islandBehavior === 'island_auto_open') setIslandBehavior('auto');
+        // Migrasi: versi lama hanya menyimpan pilihan "auto" di localStorage -> salin sekali ke Rust,
+        // hanya bila Rust belum punya pilihan tersimpan.
+        else if (!s.islandSaved && read('omniwidget.island.behavior') === 'auto')
+          bridge.invoke('shell_set_island_behavior', { behavior: 'island_auto_open' }).catch(() => {});
+        // Pilihan "hover" yang tersimpan di Rust menang atas sisa localStorage.
+        else if (s.islandSaved) setIslandBehavior('hover');
       })
       .catch(() => {});
     document.documentElement.dataset.island = phaseRef.current;

@@ -90,5 +90,4 @@ tempfile = "3.8"
 opt-level = "s"
 lto = true
 codegen-units = 1
-panic = "abort"
 strip = true

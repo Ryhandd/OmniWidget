@@ -92,8 +92,11 @@ export function parseQuickAdd(input: string, now = new Date()): Parsed {
 
 const tidy = (s: string) => s.replace(/\s+/g, ' ').trim();
 
-/** Kemunculan berikutnya (zona waktu lokal). */
-export function nextOccurrence(ms: number, repeat: Repeat): number {
+/**
+ * Kemunculan berikutnya (zona waktu lokal). `anchorDay` (bulanan): tanggal asli yang diinginkan, agar
+ * penjepitan akhir bulan tidak "menular" (31 Jan -> 28 Feb -> 31 Mar, bukan 28 Mar).
+ */
+export function nextOccurrence(ms: number, repeat: Repeat, anchorDay?: number): number {
   const d = new Date(ms);
   switch (repeat) {
     case 'daily': d.setDate(d.getDate() + 1); break;
@@ -102,7 +105,7 @@ export function nextOccurrence(ms: number, repeat: Repeat): number {
       do d.setDate(d.getDate() + 1); while (d.getDay() === 0 || d.getDay() === 6);
       break;
     case 'monthly': {
-      const want = d.getDate();
+      const want = anchorDay ?? d.getDate();
       d.setDate(1);
       d.setMonth(d.getMonth() + 1);
       const last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
@@ -114,9 +117,9 @@ export function nextOccurrence(ms: number, repeat: Repeat): number {
 }
 
 /** Lompati kemunculan yang sudah lewat (mis. tugas harian yang telat 3 hari). */
-export function nextFuture(ms: number, repeat: Repeat, now = Date.now()): number {
-  let t = nextOccurrence(ms, repeat);
-  for (let i = 0; t <= now && i < 1000; i++) t = nextOccurrence(t, repeat);
+export function nextFuture(ms: number, repeat: Repeat, now = Date.now(), anchorDay = new Date(ms).getDate()): number {
+  let t = nextOccurrence(ms, repeat, anchorDay);
+  for (let i = 0; t <= now && i < 1000; i++) t = nextOccurrence(t, repeat, anchorDay);
   return t;
 }
 

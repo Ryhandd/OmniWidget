@@ -62,9 +62,18 @@ let lastHistoryKey = '';
 let volumeTimer: number | undefined;
 let pendingVolume = 0;
 let lastKeepAlive = 0;
+/** Kapan galat aksi (kontrol/seek/volume) terakhir muncul; polling sukses tidak menghapusnya sebelum ACTION_ERROR_MS. */
+let actionErrorAt = 0;
+const ACTION_ERROR_MS = 4000;
 
 function persistHistory() { ls.set(HISTORY_KEY, JSON.stringify(state.history)); }
 function persistPlaylists() { ls.set(PLAYLIST_KEY, JSON.stringify(state.playlists)); }
+
+/** Galat dari aksi pengguna: tetap terlihat beberapa detik walau polling berikutnya sukses. */
+function actionError(e: unknown, patch: Partial<MusicState> = {}) {
+  actionErrorAt = Date.now();
+  update({ ...patch, error: friendlyError(e) });
+}
 
 function friendlyError(e: unknown): string {
   const msg = e instanceof Error ? e.message : typeof e === 'string' ? e : '';
@@ -106,8 +115,11 @@ async function poll() {
       bridge.invoke('shell_activity').catch(() => {});
     }
 
-    update({ snap, art, fetchedAt: Date.now(), error: null });
+    // Galat aksi yang masih baru dibiarkan; galat polling (atau aksi lama) dibersihkan.
+    const keepError = state.error !== null && Date.now() - actionErrorAt < ACTION_ERROR_MS;
+    update({ snap, art, fetchedAt: Date.now(), error: keepError ? state.error : null });
   } catch (e) {
+    actionErrorAt = 0;
     update({ error: friendlyError(e) });
   } finally {
     inflight = false;
@@ -150,7 +162,7 @@ export const music = {
     try {
       await bridge.invoke('nowplaying_control', { action, value: value ?? null });
     } catch (e) {
-      update({ error: friendlyError(e) });
+      actionError(e);
       await refreshNow();
       return;
     }
@@ -165,7 +177,7 @@ export const music = {
     try {
       await bridge.invoke('nowplaying_control', { action: 'seek', value: ms });
     } catch (e) {
-      update({ error: friendlyError(e) });
+      actionError(e);
     }
     window.setTimeout(() => { if (started) void poll(); }, 450);
   },
@@ -177,7 +189,7 @@ export const music = {
     try {
       await bridge.invoke('nowplaying_control', { action: 'shuffle', value: !snap.shuffle });
     } catch (e) {
-      update({ error: friendlyError(e), snap });
+      actionError(e, { snap });
     }
     window.setTimeout(() => { if (started) void poll(); }, 400);
   },
@@ -190,7 +202,7 @@ export const music = {
     try {
       await bridge.invoke('nowplaying_control', { action: 'repeat', value: next });
     } catch (e) {
-      update({ error: friendlyError(e), snap });
+      actionError(e, { snap });
     }
     window.setTimeout(() => { if (started) void poll(); }, 400);
   },
@@ -213,14 +225,12 @@ export const music = {
       bridge
         .invoke<number>('nowplaying_set_volume', { level: pendingVolume })
         .then((applied) => update({ volume: applied }))
-        .catch((e) => update({ error: friendlyError(e) }));
+        .catch((e) => actionError(e));
     }, 90);
   },
 
   openUri(uri: string) {
-    return bridge.invoke('nowplaying_open_uri', { uri }).catch((e) => {
-      update({ error: friendlyError(e) });
-    });
+    return bridge.invoke('nowplaying_open_uri', { uri }).catch((e) => actionError(e));
   },
 
   addPlaylist(name: string, link: string): boolean {
@@ -245,6 +255,7 @@ export const music = {
   },
 
   dismissError() {
+    actionErrorAt = 0;
     update({ error: null });
   },
 };
@@ -270,8 +281,9 @@ export function useMusicTick(active: boolean) {
   }, [active]);
 }
 
-export function useVolumeOnce() {
+/** Baca volume saat mount dan tiap kali sesi media mulai tersedia (mis. Spotify dibuka belakangan). */
+export function useVolumeOnce(available = true) {
   useEffect(() => {
-    void music.refreshVolume();
-  }, []);
+    if (available) void music.refreshVolume();
+  }, [available]);
 }

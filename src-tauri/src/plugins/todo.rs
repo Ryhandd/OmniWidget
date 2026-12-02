@@ -171,7 +171,11 @@ impl Timed for Reminders {
                 }
                 Ok(v)
             })
-            .unwrap_or_default();
+            .unwrap_or_else(|e| {
+                // Scheduler akan mencoba lagi dengan jeda (lihat `spin_backoff`).
+                eprintln!("[omniwidget] todo: gagal membaca pengingat: {e}");
+                Vec::new()
+            });
         if due.is_empty() {
             return;
         }
@@ -185,11 +189,7 @@ impl Timed for Reminders {
             )
         };
         let _ = app.notification().builder().title(title).body(body).show();
-        let label: String = if due.len() == 1 { due[0].1.chars().take(24).collect() } else { format!("{} pengingat", due.len()) };
-        let _ = app.emit(
-            "shell://indicator",
-            serde_json::json!({ "id": "todo", "icon": "🔔", "label": label, "tone": "warn", "tab": "todo" }),
-        );
+        set_indicator(app, Some(chip_label(due.len(), &due[0].1)));
         let _ = app.emit(EVENT, ());
     }
 }
@@ -201,6 +201,59 @@ pub fn setup(app: &AppHandle) -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------- Commands
+
+fn chip_label(n: usize, first: &str) -> String {
+    if n == 1 {
+        first.chars().take(24).collect()
+    } else {
+        format!("{n} pengingat")
+    }
+}
+
+/// Pasang (Some) atau hapus (None) chip pengingat di pill.
+fn set_indicator(app: &AppHandle, label: Option<String>) {
+    let v = match label {
+        Some(label) => serde_json::json!({ "id": "todo", "icon": "🔔", "label": label, "tone": "warn", "tab": "todo" }),
+        None => serde_json::json!({ "id": "todo", "clear": true }),
+    };
+    let _ = app.emit("shell://indicator", v);
+}
+
+/// Tugas sedang "berdering" (pengingat sudah tembak, belum selesai): ikut memiliki chip indikator.
+fn is_ringing(c: &Connection, id: i64) -> Result<bool, String> {
+    c.query_row("SELECT 1 FROM task WHERE id = ?1 AND reminded = 1 AND done = 0", params![id], |_| Ok(()))
+        .optional()
+        .map(|o| o.is_some())
+        .map_err(|e| e.to_string())
+}
+
+/// Label chip untuk pengingat yang masih berdering (None = tidak ada lagi).
+fn ringing_label(c: &Connection) -> Result<Option<String>, String> {
+    let mut st = c
+        .prepare("SELECT title FROM task WHERE reminded = 1 AND done = 0 AND remind_at IS NOT NULL ORDER BY remind_at DESC")
+        .map_err(|e| e.to_string())?;
+    let v = st
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    Ok(v.first().map(|t| chip_label(v.len(), t)))
+}
+
+/// Jalankan `op` pada tugas `id`; bila tugas itu sedang berdering, hitung ulang chip sesudahnya.
+/// Some(label) = chip perlu disegarkan/dihapus; None = chip milik tugas lain, biarkan.
+fn with_chip<T>(c: &Connection, id: i64, op: impl FnOnce(&Connection) -> Result<T, String>) -> Result<(T, Option<Option<String>>), String> {
+    let ringing = is_ringing(c, id)?;
+    let out = op(c)?;
+    let chip = if ringing { Some(ringing_label(c)?) } else { None };
+    Ok((out, chip))
+}
+
+fn apply_chip(app: &AppHandle, chip: Option<Option<String>>) {
+    if let Some(label) = chip {
+        set_indicator(app, label);
+    }
+}
 
 #[tauri::command]
 pub async fn todo_list(state: State<'_, Storage>) -> Result<Vec<Task>, String> {
@@ -233,8 +286,8 @@ pub async fn todo_add(app: AppHandle, state: State<'_, Storage>, task: TaskInput
 pub async fn todo_update(app: AppHandle, state: State<'_, Storage>, id: i64, task: TaskInput) -> Result<Task, String> {
     let t = task.clean()?;
     let s = state.inner().clone();
-    let out = blocking(move || {
-        s.with_conn(|c| {
+    let (out, chip) = blocking(move || {
+        s.with_conn(|c| with_chip(c, id, |c| {
             let n = c
                 .execute(
                     "UPDATE task SET title = ?2, note = ?3, priority = ?4, due_at = ?5, repeat = ?7,
@@ -248,9 +301,10 @@ pub async fn todo_update(app: AppHandle, state: State<'_, Storage>, id: i64, tas
                 return Err("Tugas tidak ditemukan".into());
             }
             get(c, id)
-        })
+        }))
     })
     .await?;
+    apply_chip(&app, chip);
     changed(&app);
     Ok(out)
 }
@@ -258,20 +312,18 @@ pub async fn todo_update(app: AppHandle, state: State<'_, Storage>, id: i64, tas
 #[tauri::command]
 pub async fn todo_set_done(app: AppHandle, state: State<'_, Storage>, id: i64, done: bool) -> Result<Task, String> {
     let s = state.inner().clone();
-    let out = blocking(move || {
-        s.with_conn(|c| {
+    let (out, chip) = blocking(move || {
+        s.with_conn(|c| with_chip(c, id, |c| {
             c.execute(
                 "UPDATE task SET done = ?2, completed_at = CASE WHEN ?2 = 1 THEN ?3 ELSE NULL END WHERE id = ?1",
                 params![id, done as i64, now_ms()],
             )
             .map_err(|e| e.to_string())?;
             get(c, id)
-        })
+        }))
     })
     .await?;
-    if done {
-        let _ = app.emit("shell://indicator", serde_json::json!({ "id": "todo", "clear": true }));
-    }
+    apply_chip(&app, chip);
     changed(&app);
     Ok(out)
 }
@@ -280,15 +332,15 @@ pub async fn todo_set_done(app: AppHandle, state: State<'_, Storage>, id: i64, d
 pub async fn todo_snooze(app: AppHandle, state: State<'_, Storage>, id: i64, minutes: i64) -> Result<Task, String> {
     let at = now_ms() + minutes.clamp(1, 24 * 60) * 60_000;
     let s = state.inner().clone();
-    let out = blocking(move || {
-        s.with_conn(|c| {
+    let (out, chip) = blocking(move || {
+        s.with_conn(|c| with_chip(c, id, |c| {
             c.execute("UPDATE task SET remind_at = ?2, reminded = 0 WHERE id = ?1", params![id, at])
                 .map_err(|e| e.to_string())?;
             get(c, id)
-        })
+        }))
     })
     .await?;
-    let _ = app.emit("shell://indicator", serde_json::json!({ "id": "todo", "clear": true }));
+    apply_chip(&app, chip);
     changed(&app);
     Ok(out)
 }
@@ -296,7 +348,11 @@ pub async fn todo_snooze(app: AppHandle, state: State<'_, Storage>, id: i64, min
 #[tauri::command]
 pub async fn todo_delete(app: AppHandle, state: State<'_, Storage>, id: i64) -> Result<(), String> {
     let s = state.inner().clone();
-    blocking(move || s.with_conn(|c| c.execute("DELETE FROM task WHERE id = ?1", params![id]).map(|_| ()).map_err(|e| e.to_string()))).await?;
+    let ((), chip) = blocking(move || {
+        s.with_conn(|c| with_chip(c, id, |c| c.execute("DELETE FROM task WHERE id = ?1", params![id]).map(|_| ()).map_err(|e| e.to_string())))
+    })
+    .await?;
+    apply_chip(&app, chip);
     changed(&app);
     Ok(())
 }
@@ -344,6 +400,29 @@ mod tests {
                 .query_row("SELECT MIN(remind_at) FROM task WHERE remind_at IS NOT NULL AND reminded = 0 AND done = 0", [], |r| r.get(0))
                 .unwrap();
             assert_eq!(min, Some(90));
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn chip_hanya_disentuh_bila_tugas_itu_yang_berdering() {
+        let s = Storage::open_in_memory().unwrap();
+        init(&s).unwrap();
+        s.with_conn(|c| {
+            for (title, rem, reminded) in [("satu", Some(10), 1), ("dua", Some(20), 1), ("diam", Some(30), 0)] {
+                c.execute(
+                    "INSERT INTO task(title, remind_at, reminded, created_at) VALUES(?1, ?2, ?3, 0)",
+                    params![title, rem, reminded],
+                )
+                .unwrap();
+            }
+            let del = |c: &Connection, id: i64| c.execute("DELETE FROM task WHERE id = ?1", params![id]).map(|_| ()).map_err(|e| e.to_string());
+            // Tugas lain (tidak berdering): chip dibiarkan.
+            assert_eq!(with_chip(c, 3, |c| del(c, 3))?.1, None);
+            // Yang berdering dihapus, satu lagi masih berdering: chip diganti, bukan dihapus.
+            assert_eq!(with_chip(c, 2, |c| del(c, 2))?.1, Some(Some("satu".into())));
+            assert_eq!(with_chip(c, 1, |c| del(c, 1))?.1, Some(None));
             Ok(())
         })
         .unwrap();

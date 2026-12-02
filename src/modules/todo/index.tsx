@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { listen } from '@tauri-apps/api/event';
 import { bridge } from '../../core/bridge';
+import { indicators } from '../../core/indicators';
 import { nextFuture, parseQuickAdd, REPEAT_LABEL, whenLabel, type Repeat } from './quickadd';
 import './styles.css';
 
@@ -22,6 +23,27 @@ const api = {
 };
 
 const toInput = (t: Task): Input => ({ title: t.title, note: t.note, priority: t.priority, dueAt: t.dueAt, remindAt: t.remindAt, repeat: t.repeat });
+// Tanggal jangkar tugas bulanan (31 tetap 31 walau Feb dijepit ke 28). Backend tidak punya kolomnya,
+// jadi disimpan lokal per id; hilang = jatuh ke tanggal tenggat saat ini (perilaku lama).
+const ANCHOR_KEY = 'todo.monthlyAnchor';
+const anchors = (): Record<string, number> => {
+  try { return JSON.parse(localStorage.getItem(ANCHOR_KEY) ?? '{}') ?? {}; } catch { return {}; }
+};
+const setAnchor = (id: number, day: number | null) => {
+  try {
+    const a = anchors();
+    if (day == null) delete a[id]; else a[id] = day;
+    localStorage.setItem(ANCHOR_KEY, JSON.stringify(a));
+  } catch { /* penyimpanan tidak tersedia: abaikan */ }
+};
+// Tugas yang berdering sudah dibereskan dari UI: hapus chip di pill tanpa menunggu Rust, tapi hanya
+// bila tidak ada tugas lain yang masih berdering (chip dipakai bersama).
+const clearRing = (t: Task, all: Task[]) => {
+  if (!t.reminded || t.done) return;
+  if (all.some((o) => o.id !== t.id && o.reminded && !o.done && o.remindAt != null)) return;
+  indicators.apply({ id: 'todo', clear: true });
+};
+
 const toLocalInput = (ms: number | null) => {
   if (!ms) return '';
   const d = new Date(ms);
@@ -54,9 +76,10 @@ export default function TodoModule() {
   useEffect(() => {
     void load();
     let off: (() => void) | undefined;
-    listen('todo://changed', () => void load()).then((u) => (off = u)).catch(() => {});
+    let disposed = false; // unmount sebelum listen selesai -> lepas segera
+    listen('todo://changed', () => void load()).then((u) => (disposed ? u() : (off = u))).catch(() => {});
     const t = window.setInterval(() => setNow(Date.now()), 30_000);
-    return () => { off?.(); clearInterval(t); };
+    return () => { disposed = true; off?.(); clearInterval(t); };
   }, [load]);
 
   const preview = useMemo(() => (text.trim() ? parseQuickAdd(text) : null), [text]);
@@ -75,9 +98,13 @@ export default function TodoModule() {
     try {
       // Tugas berulang tidak "selesai": dijadwalkan ke kemunculan berikutnya.
       if (!t.done && t.repeat && t.dueAt) {
-        const next = nextFuture(t.dueAt, t.repeat);
+        const dueDay = new Date(t.dueAt).getDate();
+        const anchor = t.repeat === 'monthly' ? Math.max(anchors()[t.id] ?? 0, dueDay) : undefined;
+        const next = nextFuture(t.dueAt, t.repeat, Date.now(), anchor ?? dueDay);
         const shift = next - t.dueAt;
         await api.update(t.id, { ...toInput(t), dueAt: next, remindAt: t.remindAt ? t.remindAt + shift : null });
+        if (anchor) setAnchor(t.id, anchor);
+        clearRing(t, tasks ?? []);
       } else {
         await api.done(t.id, !t.done);
       }
@@ -97,8 +124,12 @@ export default function TodoModule() {
       onEdit={() => setEdit(edit === t.id ? null : t.id)}
       onToggle={() => void toggle(t)}
       onSnooze={(m) => api.snooze(t.id, m).then(load).catch((e) => setErr(String(e)))}
-      onDelete={() => api.remove(t.id).then(load).catch((e) => setErr(String(e)))}
-      onSave={(inp) => api.update(t.id, inp).then(() => { setEdit(null); void load(); }).catch((e) => setErr(String(e)))}
+      onDelete={() => api.remove(t.id).then(() => { setAnchor(t.id, null); clearRing(t, tasks ?? []); void load(); }).catch((e) => setErr(String(e)))}
+      onSave={(inp) => api.update(t.id, inp).then(() => {
+        // Jangkar bulanan direset hanya bila jadwal (tenggat/pengulangan) berubah.
+        if (inp.dueAt !== t.dueAt || inp.repeat !== t.repeat) setAnchor(t.id, null);
+        setEdit(null); void load();
+      }).catch((e) => setErr(String(e)))}
     />
   );
 
@@ -152,7 +183,7 @@ export default function TodoModule() {
                   <button type="button" class="todo__link" onClick={() => setShowDone((v) => !v)}>
                     {showDone ? '▾' : '▸'} Selesai <span>{g.done.length}</span>
                   </button>
-                  {showDone && <button type="button" class="todo__link todo__clear" onClick={() => api.clearDone().then(load)}>Hapus semua</button>}
+                  {showDone && <button type="button" class="todo__link todo__clear" onClick={() => api.clearDone().then(load).catch((e) => setErr(String(e)))}>Hapus semua</button>}
                 </h5>
                 {showDone && g.done.map(row)}
               </section>

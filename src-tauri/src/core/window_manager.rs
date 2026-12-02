@@ -321,8 +321,13 @@ pub fn window_snap(window: WebviewWindow) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn window_set_lock_snap(window: WebviewWindow, state: State<'_, ShellState>, locked: bool) {
-    state.lock_snap.store(locked, Ordering::Relaxed);
+pub fn window_set_lock_snap(
+    window: WebviewWindow,
+    state: State<'_, ShellState>,
+    storage: State<'_, crate::core::storage::Storage>,
+    locked: bool,
+) {
+    state.set_lock_snap(&storage, locked);
     if locked {
         let _ = snap_to_top_center(&window, SNAP_ANIM_MS); // langsung patuhi lock
     }

@@ -218,6 +218,11 @@ export default function Draw() {
   const down = (e: PointerEvent) => {
     if (e.button !== 0) return;
     const p = point(e);
+    // Klik di luar kotak teks yang masih terbuka: simpan dulu teksnya (jangan dibuang).
+    if (draftRef.current) {
+      commitText();
+      return;
+    }
     if (tool === 'text') {
       setDraft({ p, value: '' });
       return;

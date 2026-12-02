@@ -15,6 +15,12 @@ const CUSTOM = 'custom';
 const presetOf = (provider: LlmProvider, baseUrl: string) =>
   PRESETS.find((p) => p.provider === provider && p.baseUrl === baseUrl.trim().replace(/\/+$/, ''))?.id ?? CUSTOM;
 
+// Skema + host:port; harus sama dengan origin_of di Rust (key lama dihapus bila berubah).
+const originOf = (url: string) => {
+  const m = /^([^:/]+):\/\/([^/?#]*)/.exec(url.trim());
+  return m ? `${m[1]}://${m[2]}`.toLowerCase() : url.trim().toLowerCase();
+};
+
 export function AiSection() {
   const [status, setStatus] = useState<LlmStatus | null>(null);
   const [provider, setProvider] = useState<LlmProvider>('openai');
@@ -66,6 +72,10 @@ export function AiSection() {
 
   const dirty = !!status && (provider !== status.provider || baseUrl.trim().replace(/\/+$/, '') !== status.baseUrl || model.trim() !== status.model || apiKey.trim() !== '');
 
+  // Pindah penyedia/server tanpa key baru: backend akan menghapus key tersimpan.
+  const keyDropped = !!status?.hasKey && apiKey.trim() === '' &&
+    (provider !== status.provider || originOf(baseUrl) !== originOf(status.baseUrl));
+
   return (
     <div class="set__form">
       <label class="set__lbl">
@@ -91,6 +101,9 @@ export function AiSection() {
           placeholder={status?.hasKey ? 'Kosongkan untuk tetap memakai key tersimpan' : 'Tempel API key (Ollama lokal tidak perlu)'}
           onInput={(e) => setApiKey((e.target as HTMLInputElement).value)} />
       </label>
+      {keyDropped && (
+        <div class="set__note err">Penyedia/server berubah: key tersimpan akan dihapus saat disimpan. Masukkan key untuk server baru.</div>
+      )}
 
       <div class="set__row">
         <button type="button" class="btn" onClick={() => save()} disabled={busy || !dirty}>Simpan</button>

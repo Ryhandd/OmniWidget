@@ -23,7 +23,8 @@ const SCHEMA: &str = "
         kind       TEXT NOT NULL,
         started_at INTEGER NOT NULL,
         ended_at   INTEGER NOT NULL,
-        completed  INTEGER NOT NULL
+        completed  INTEGER NOT NULL,
+        active_ms  INTEGER
     );
     CREATE INDEX IF NOT EXISTS idx_pomo_started ON pomodoro_session(started_at);
 ";
@@ -97,12 +98,33 @@ pub struct Pomo {
     pub remaining_ms: i64,
     /// Kapan fase sekarang dimulai (untuk log sesi).
     pub started_at: Option<i64>,
+    /// Waktu aktif fase sekarang dari segmen yang sudah dijeda (jeda tidak dihitung).
+    pub active_ms: i64,
     /// Jumlah fokus selesai sejak long break terakhir.
     pub cycle: u32,
     pub config: Config,
 }
 
+/// (fase, mulai, selesai, aktif ms, selesai alami)
+type SessionLog = (Phase, i64, i64, i64, bool);
+
 impl Pomo {
+    /// Total waktu aktif fase sekarang per `now`. Saat berjalan, segmen dimulai di `ends_at - remaining_ms`
+    /// dan berhenti di `ends_at` (waktu aplikasi mati setelahnya tidak dihitung).
+    fn active_at(&self, now: i64) -> i64 {
+        let seg = match (self.running, self.ends_at) {
+            (true, Some(e)) => (now.min(e) - (e - self.remaining_ms)).max(0),
+            _ => 0,
+        };
+        self.active_ms + seg
+    }
+
+    /// Catatan sesi fase sekarang; `ended_at` tidak melewati `ends_at`.
+    fn session_log(&self, now: i64, completed: bool) -> Option<SessionLog> {
+        let end = self.ends_at.filter(|_| self.running).map_or(now, |e| now.min(e));
+        self.started_at.map(|s| (self.phase, s, end.max(s), self.active_at(now), completed))
+    }
+
     /// Fase berikut setelah `self.phase` selesai (cycle sudah diperbarui oleh pemanggil).
     fn next_after(&self, ended: Phase, completed: bool) -> Phase {
         match ended {
@@ -117,7 +139,10 @@ impl Pomo {
         let d = self.config.duration_ms(p);
         if p == Phase::Idle {
             *self = Pomo { config: self.config, ..Default::default() };
-        } else if run {
+            return;
+        }
+        self.active_ms = 0;
+        if run {
             self.running = true;
             self.ends_at = Some(now + d);
             self.remaining_ms = d;
@@ -131,12 +156,12 @@ impl Pomo {
     }
 
     /// Akhiri fase sekarang. `completed` = selesai alami (bukan skip). Mengembalikan sesi untuk dicatat.
-    fn finish(&mut self, now: i64, completed: bool) -> Option<(Phase, i64, i64, bool)> {
+    fn finish(&mut self, now: i64, completed: bool) -> Option<SessionLog> {
         let p = self.phase;
         if p == Phase::Idle {
             return None;
         }
-        let log = self.started_at.map(|s| (p, s, now, completed));
+        let log = self.session_log(now, completed);
         if p == Phase::Focus && completed {
             self.cycle += 1;
         }
@@ -149,6 +174,17 @@ impl Pomo {
         self.enter(next, run, now);
         log
     }
+}
+
+/// State tersimpan versi lama tanpa `activeMs`: waktu yang sudah terpakai = durasi - sisa segmen.
+fn parse_state(json: &str) -> Pomo {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return Pomo::default() };
+    let legacy = v.get("activeMs").is_none();
+    let mut p: Pomo = serde_json::from_value(v).unwrap_or_default();
+    if legacy && p.phase != Phase::Idle && p.started_at.is_some() {
+        p.active_ms = (p.config.clamped().duration_ms(p.phase) - p.remaining_ms).max(0);
+    }
+    p
 }
 
 pub struct PomoState {
@@ -171,12 +207,12 @@ fn save(app: &AppHandle, p: &Pomo) {
     }
 }
 
-fn log_session(app: &AppHandle, (kind, start, end, completed): (Phase, i64, i64, bool)) {
+fn log_session(app: &AppHandle, (kind, start, end, active, completed): SessionLog) {
     if let Some(s) = app.try_state::<Storage>() {
         let _ = s.with_conn(|c| {
             c.execute(
-                "INSERT INTO pomodoro_session(kind, started_at, ended_at, completed) VALUES(?1, ?2, ?3, ?4)",
-                params![kind.as_str(), start, end, completed as i64],
+                "INSERT INTO pomodoro_session(kind, started_at, ended_at, active_ms, completed) VALUES(?1, ?2, ?3, ?4, ?5)",
+                params![kind.as_str(), start, end, active, completed as i64],
             )
             .map(|_| ())
             .map_err(|e| e.to_string())
@@ -185,12 +221,13 @@ fn log_session(app: &AppHandle, (kind, start, end, completed): (Phase, i64, i64,
 }
 
 /// Fokus selesai hari ini (lokal ditentukan UI lewat `since`; default 24 jam terakhir).
+/// Menit dari waktu aktif; baris lama tanpa `active_ms` memakai selisih waktu.
 fn today(app: &AppHandle, since: i64) -> (i64, i64) {
     app.try_state::<Storage>()
         .and_then(|s| {
             s.with_conn(|c| {
                 c.query_row(
-                    "SELECT COUNT(*), COALESCE(SUM(ended_at - started_at), 0) / 60000 FROM pomodoro_session
+                    "SELECT COUNT(*), COALESCE(SUM(COALESCE(active_ms, ended_at - started_at)), 0) / 60000 FROM pomodoro_session
                      WHERE kind = 'focus' AND completed = 1 AND started_at >= ?1",
                     params![since],
                     |r| Ok((r.get(0)?, r.get(1)?)),
@@ -215,7 +252,7 @@ fn commit(app: &AppHandle, p: Pomo) {
     scheduler::poke(app);
 }
 
-fn mutate(app: &AppHandle, f: impl FnOnce(&mut Pomo, i64) -> Option<(Phase, i64, i64, bool)>) -> Pomo {
+fn mutate(app: &AppHandle, f: impl FnOnce(&mut Pomo, i64) -> Option<SessionLog>) -> Pomo {
     let st = app.state::<PomoState>();
     let mut g = st.inner.lock().unwrap();
     let log = f(&mut g, now_ms());
@@ -268,10 +305,22 @@ impl Timed for PhaseEnd {
     }
 }
 
+/// Idempoten: tabel lama (tanpa `active_ms`) ditambah kolomnya.
+fn migrate(c: &rusqlite::Connection) -> rusqlite::Result<()> {
+    c.execute_batch(SCHEMA)?;
+    let has = c
+        .prepare("SELECT 1 FROM pragma_table_info('pomodoro_session') WHERE name = 'active_ms'")?
+        .exists([])?;
+    if !has {
+        c.execute_batch("ALTER TABLE pomodoro_session ADD COLUMN active_ms INTEGER")?;
+    }
+    Ok(())
+}
+
 pub fn setup(app: &AppHandle) -> Result<(), String> {
     let storage = app.state::<Storage>();
-    storage.with_conn(|c| c.execute_batch(SCHEMA).map_err(|e| e.to_string()))?;
-    let mut p: Pomo = storage.get(STATE_KEY).ok().flatten().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    storage.with_conn(|c| migrate(c).map_err(|e| e.to_string()))?;
+    let mut p = storage.get(STATE_KEY).ok().flatten().map(|s| parse_state(&s)).unwrap_or_default();
     p.config = p.config.clamped();
     app.manage(PomoState { inner: Mutex::new(p) });
     // Fase yang berakhir saat aplikasi mati akan langsung ditembakkan oleh scheduler (ends_at <= now).
@@ -295,7 +344,8 @@ pub fn pomo_start(app: AppHandle) -> Pomo {
             Phase::Idle => p.enter(Phase::Focus, true, now),
             _ if !p.running => {
                 p.running = true;
-                p.ends_at = Some(now + p.remaining_ms.max(1000));
+                p.remaining_ms = p.remaining_ms.max(1000);
+                p.ends_at = Some(now + p.remaining_ms);
                 p.started_at.get_or_insert(now);
             }
             _ => {}
@@ -308,6 +358,7 @@ pub fn pomo_start(app: AppHandle) -> Pomo {
 pub fn pomo_pause(app: AppHandle) -> Pomo {
     mutate(&app, |p, now| {
         if p.running {
+            p.active_ms = p.active_at(now);
             p.remaining_ms = p.ends_at.map_or(0, |e| (e - now).max(0));
             p.running = false;
             p.ends_at = None;
@@ -328,7 +379,7 @@ pub fn pomo_skip(app: AppHandle) -> Pomo {
 #[tauri::command]
 pub fn pomo_reset(app: AppHandle) -> Pomo {
     mutate(&app, |p, now| {
-        let log = if p.running { p.started_at.map(|s| (p.phase, s, now, false)) } else { None };
+        let log = if p.running { p.session_log(now, false) } else { None };
         p.enter(Phase::Idle, false, now);
         log
     })
@@ -362,7 +413,7 @@ mod tests {
         assert_eq!(p.ends_at, Some(25 * 60_000));
 
         let log = p.finish(25 * 60_000, true).unwrap();
-        assert_eq!(log, (Phase::Focus, 0, 25 * 60_000, true));
+        assert_eq!(log, (Phase::Focus, 0, 25 * 60_000, 25 * 60_000, true));
         assert_eq!((p.phase, p.cycle, p.running), (Phase::Short, 1, true), "auto-start ke short break");
 
         p.finish(30 * 60_000, true);
@@ -387,7 +438,48 @@ mod tests {
         let mut p = Pomo { config: cfg(false), ..Default::default() };
         p.enter(Phase::Focus, true, 0);
         let log = p.finish(1000, false).unwrap();
-        assert!(!log.3);
+        assert!(!log.4);
         assert_eq!((p.phase, p.cycle), (Phase::Short, 0));
+    }
+
+    #[test]
+    fn waktu_aktif_tidak_menghitung_jeda_dan_waktu_app_mati() {
+        let mut p = Pomo { config: cfg(false), ..Default::default() };
+        p.enter(Phase::Focus, true, 0);
+        // Jeda di menit 10 (meniru pomo_pause), lanjut di menit 40 (meniru pomo_start).
+        p.active_ms = p.active_at(10 * 60_000);
+        p.remaining_ms = p.ends_at.unwrap() - 10 * 60_000;
+        p.running = false;
+        p.ends_at = None;
+        assert_eq!(p.active_at(99 * 60_000), 10 * 60_000, "selama jeda waktu aktif tetap");
+        p.running = true;
+        p.ends_at = Some(40 * 60_000 + p.remaining_ms);
+        assert_eq!(p.active_at(45 * 60_000), 15 * 60_000);
+        // Aplikasi mati melewati ends_at (55 mnt), scheduler baru menembak di menit 120.
+        let log = p.finish(120 * 60_000, true).unwrap();
+        assert_eq!(log, (Phase::Focus, 0, 55 * 60_000, 25 * 60_000, true));
+        assert_eq!(p.active_ms, 0, "fase baru mulai dari nol");
+    }
+
+    #[test]
+    fn state_lama_tanpa_active_ms_dimigrasi() {
+        let mut p = Pomo { config: cfg(false), ..Default::default() };
+        p.enter(Phase::Focus, false, 0);
+        p.started_at = Some(0);
+        p.remaining_ms = 15 * 60_000;
+        p.active_ms = 7;
+        let mut v = serde_json::to_value(p).unwrap();
+        assert_eq!(parse_state(&v.to_string()).active_ms, 7, "nilai eksplisit dipertahankan");
+        v.as_object_mut().unwrap().remove("activeMs");
+        assert_eq!(parse_state(&v.to_string()).active_ms, 10 * 60_000);
+    }
+
+    #[test]
+    fn migrasi_menambah_kolom_dan_idempoten() {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE pomodoro_session(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL, completed INTEGER NOT NULL);").unwrap();
+        migrate(&c).unwrap();
+        migrate(&c).unwrap();
+        c.execute("INSERT INTO pomodoro_session(kind, started_at, ended_at, active_ms, completed) VALUES('focus', 0, 1, 1, 1)", []).unwrap();
     }
 }

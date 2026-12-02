@@ -33,7 +33,7 @@ export default function MusicModule() {
   const [tab, setTab] = useState<Tab>('history');
   const [drag, setDrag] = useState<number | null>(null);
   const snap = s.snap;
-  useVolumeOnce();
+  useVolumeOnce(!!snap?.available);
   useMusicTick(!!snap?.playing);
 
   if (!snap?.available || !snap.title) {
@@ -164,6 +164,7 @@ export default function MusicModule() {
           class="mus__volico"
           title={vol === 0 ? 'Bunyikan' : 'Bisukan'}
           aria-label={vol === 0 ? 'Bunyikan' : 'Bisukan'}
+          disabled={vol === null}
           onClick={() => music.setVolume(vol && vol > 0 ? 0 : 0.6)}
         >
           {vol === 0 ? <MuteIcon /> : <VolumeIcon />}

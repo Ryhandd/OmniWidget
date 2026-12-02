@@ -19,6 +19,8 @@ pub const STAGING_DIR: &str = "omniwidget-staging";
 /// HARUS sama dengan MAX_UPLOAD_BYTES di intake.ts.
 pub const MAX_UPLOAD_BYTES: usize = 100 * 1024 * 1024;
 const MAX_EXT_CHARS: usize = 10;
+/// Umur minimum sebelum folder staging boleh dihapus (startup maupun per-upload). Jangan diperkecil:
+/// input yang masih tampil di UI bisa ikut terhapus.
 const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -180,6 +182,9 @@ pub async fn converter_stage_upload(app: AppHandle, request: tauri::ipc::Request
         .unwrap_or_default();
 
     let root = staging_root(&app)?;
+    // Bersihkan staging >24 jam juga tiap upload (sesi panjang); yang lebih muda tidak pernah disentuh.
+    let purge_root = root.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || purge_older_than(&purge_root, MAX_AGE)).await;
     let file = prepare_target(&root, &raw_name)?;
     if let Err(e) = tokio::fs::write(&file, bytes).await {
         discard(&file);
@@ -205,6 +210,8 @@ mod tests {
         assert_eq!(sanitize_upload_name(""), "output");
         assert_eq!(sanitize_upload_name("x.p!n@g"), "x.png");
         assert_eq!(sanitize_upload_name(".hidden"), "hidden");
+        assert_eq!(sanitize_upload_name("CON.png"), "_CON.png");
+        assert_eq!(sanitize_upload_name("prn"), "_prn");
         assert!(!sanitize_upload_name("a/b\\c.png").contains(|c: char| c == '/' || c == '\\'));
     }
 

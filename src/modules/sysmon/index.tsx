@@ -26,7 +26,8 @@ export default function SysmonModule() {
         cpu.current = [...cpu.current, x.cpu].slice(-N);
         mem.current = [...mem.current, (x.memUsed / x.memTotal) * 100].slice(-N);
         setS(x);
-      }).catch((e) => setErr(String(e)));
+        setErr(''); // sampel berhasil: galat lama tidak lagi relevan
+      }).catch((e) => { if (alive) setErr(String(e)); });
     void tick();
     const t = setInterval(tick, 1000);
     return () => { alive = false; clearInterval(t); bridge.invoke('sysmon_stop').catch(() => {}); };
@@ -90,6 +91,13 @@ function TopApps() {
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [step, setStep] = useState<'idle' | 'confirm' | 'force'>('idle');
   const [msg, setMsg] = useState('');
+  // Grup yang terverifikasi masih hidup: target paksa tutup, lepas dari daftar 10 teratas.
+  const [survivors, setSurvivors] = useState<Group[]>([]);
+
+  const recheck = useRef<number | undefined>(undefined);
+  // Nama aplikasi yang diminta tutup dan belum dicek ulang (gabungan beberapa permintaan).
+  const pending = useRef<Set<string>>(new Set());
+  useEffect(() => () => clearTimeout(recheck.current), []); // unmount: batalkan cek ulang 2,5 dtk
 
   // Enumerasi proses paling mahal: 3 dtk, hanya saat panel ini terbuka.
   useEffect(() => {
@@ -100,7 +108,7 @@ function TopApps() {
     return () => { alive = false; clearInterval(t); };
   }, []);
 
-  const chosen = (list ?? []).filter((g) => sel.has(g.name));
+  const chosen = step === 'force' ? survivors : (list ?? []).filter((g) => sel.has(g.name));
   const pids = chosen.flatMap((g) => g.pids);
 
   const close = async (force: boolean) => {
@@ -109,10 +117,19 @@ function TopApps() {
       setMsg(`${n} proses ${force ? 'dipaksa tutup' : 'diminta tutup'}.`);
       if (!force) {
         // Aplikasi yang menolak (mis. ada dokumen belum disimpan) tetap hidup: tawarkan paksa tutup.
-        setTimeout(async () => {
+        chosen.forEach((g) => pending.current.add(g.name));
+        clearTimeout(recheck.current);
+        recheck.current = window.setTimeout(async () => {
+          const names = pending.current;
+          pending.current = new Set();
           const now = await bridge.invoke<Group[]>('sysmon_top', { limit: 30 }).catch(() => []);
-          const still = now.filter((g) => sel.has(g.name));
-          if (still.length) { setStep('force'); setMsg(`${still.map((g) => g.name).join(', ')} masih berjalan (mungkin menunggu simpan).`); }
+          const still = now.filter((g) => names.has(g.name));
+          if (still.length) {
+            // Pilihan diarahkan ke yang masih hidup agar paksa tutup mengenai semuanya.
+            setSel(new Set(still.map((g) => g.name)));
+            setSurvivors(still);
+            setStep('force'); setMsg(`${still.map((g) => g.name).join(', ')} masih berjalan (mungkin menunggu simpan).`);
+          }
           else { setStep('idle'); setSel(new Set()); }
         }, 2500);
       } else { setStep('idle'); setSel(new Set()); }

@@ -184,9 +184,10 @@ const test = (name, fn) => { fn(); passed++; console.log('  ok  ' + name); };
   const f = (name, size = 10, type = '') => ({ name, size, type });
 
   test('intake: validateCandidate menerima format yang didukung (ekstensi tak peka huruf besar)', () => {
-    for (const n of ['a.png', 'A.JPG', 'x.jpeg', 'doc.docx', 'n.md', 'l.mp3', 'v.opus', 'r.pdf']) {
+    for (const n of ['a.png', 'A.JPG', 'x.jpeg', 'doc.docx', 'n.md', 'l.mp3', 'v.oga', 't.txt', 'r.pdf']) {
       assert.equal(I.validateCandidate(f(n)).ok, true, n);
     }
+    assert.equal(I.validateCandidate(f('v.opus')).ok, false, 'opus belum bisa didekode');
   });
   test('intake: menolak kosong/folder, terlalu besar, dan format tak didukung dengan pesan jelas', () => {
     const empty = I.validateCandidate(f('a.png', 0));
@@ -547,6 +548,14 @@ const test = (name, fn) => { fn(); passed++; console.log('  ok  ' + name); };
     assert.equal(new Date(nextOccurrence(new Date(2026, 10, 6, 9).getTime(), 'weekdays')).getDay(), 1);
     const old = new Date(2026, 10, 1, 9).getTime();
     assert.ok(nextFuture(old, 'daily', now.getTime()) > now.getTime());
+  });
+  test('pengulangan bulanan: tanggal jangkar tidak bergeser setelah dijepit (31 Jan -> 28 Feb -> 31 Mar)', () => {
+    const feb = nextOccurrence(new Date(2026, 0, 31, 9).getTime(), 'monthly', 31);
+    const mar = new Date(nextOccurrence(feb, 'monthly', 31));
+    assert.deepEqual([mar.getMonth(), mar.getDate()], [2, 31]);
+    // nextFuture yang melompati beberapa bulan memakai jangkar dari tanggal awal.
+    const f = new Date(nextFuture(new Date(2026, 0, 31, 9).getTime(), 'monthly', new Date(2026, 1, 28, 10).getTime()));
+    assert.deepEqual([f.getMonth(), f.getDate()], [2, 31]);
   });
 }
 

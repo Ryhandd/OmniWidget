@@ -27,11 +27,8 @@ pub fn run() {
                 .build(),
         )
         .on_window_event(|window, event| {
-            // Overlay capture ditutup dengan cara apa pun (Esc, Alt+F4): buang snapshot & tampilkan widget lagi.
+            // Overlay capture: Destroyed ditangani per jendela di `capture_start` (sadar token sesi).
             if window.label() == crate::plugins::capture::OVERLAY {
-                if let tauri::WindowEvent::Destroyed = event {
-                    crate::plugins::capture::cleanup(window.app_handle());
-                }
                 return;
             }
             if window.label() != lifecycle::MAIN {
@@ -49,6 +46,8 @@ pub fn run() {
             // SQLite (WAL) di app_data: draft & pengaturan modul. Dibuka sekali; dilepas bersama proses.
             let db_path = app.path().app_data_dir()?.join("omniwidget.db");
             app.manage(Storage::open(&db_path)?);
+            // Pengaturan shell (sleep, lock snap, island) dari kv.
+            app.state::<ShellState>().load_persisted(&app.state::<Storage>());
             // Satu timer untuk reminder & Pomodoro (TDD 4.3/4.4).
             app.manage(crate::core::scheduler::Scheduler::new());
             app.manage(crate::plugins::capture::CaptureState::default());

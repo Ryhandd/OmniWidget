@@ -2,11 +2,11 @@
 // Tanpa Tauri/DOM global supaya mudah diuji. Rust tetap otoritas akhir: ia memvalidasi isi berkas
 // (magic bytes) lagi saat menyimpan dan saat probe, jadi daftar di sini hanya untuk gagal cepat & pesan yang jelas.
 
-/** Cermin format sumber yang dikenal Rust (plugins/converter/formats.rs `detect`). */
+/** Cermin format sumber yang punya rute di Rust (plugins/converter/formats.rs `detect`/`routes`). Opus belum bisa didekode. */
 export const SUPPORTED_EXTS = [
   'png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif', 'ico',
   'pdf', 'docx', 'md', 'markdown', 'html', 'htm', 'txt',
-  'mp3', 'wav', 'flac', 'ogg', 'm4a', 'opus',
+  'mp3', 'wav', 'flac', 'ogg', 'oga', 'm4a',
 ] as const;
 
 const MIME_TO_EXT: Record<string, string> = {
@@ -16,7 +16,7 @@ const MIME_TO_EXT: Record<string, string> = {
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
   'text/markdown': 'md', 'text/html': 'html', 'text/plain': 'txt',
   'audio/mpeg': 'mp3', 'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/flac': 'flac', 'audio/x-flac': 'flac',
-  'audio/ogg': 'ogg', 'audio/mp4': 'm4a', 'audio/x-m4a': 'm4a', 'audio/m4a': 'm4a', 'audio/opus': 'opus',
+  'audio/ogg': 'ogg', 'audio/mp4': 'm4a', 'audio/x-m4a': 'm4a', 'audio/m4a': 'm4a',
 };
 
 /** Batas file yang dikirim lewat IPC (harus sama dengan MAX_UPLOAD_BYTES di Rust staging.rs). */

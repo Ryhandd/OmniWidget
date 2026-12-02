@@ -8,7 +8,13 @@ use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager};
 
+use crate::core::storage::Storage;
 use crate::core::window_manager::Mode;
+
+// Kunci kv untuk pengaturan shell yang harus bertahan setelah restart.
+const KEY_SLEEP_SECS: &str = "shell.sleep_after_secs";
+const KEY_LOCK_SNAP: &str = "shell.lock_snap";
+const KEY_ISLAND: &str = "shell.island_behavior";
 
 /// Default: Deep Sleep otomatis nonaktif (0 = nonaktif) agar widget tidak hilang sendiri.
 /// Pengguna tetap bisa mengaktifkannya lewat Pengaturan, dan tidur manual tetap tersedia.
@@ -27,6 +33,8 @@ pub struct ShellState {
     watcher: Mutex<Option<Thread>>,
     /// Mode tampilan pill saat ciut. Default = hover-only (cuma jam).
     island_open_behavior: Mutex<String>,
+    /// Pengguna pernah menyimpan perilaku island (bukan sekadar default).
+    island_saved: AtomicBool,
 }
 
 impl ShellState {
@@ -41,6 +49,7 @@ impl ShellState {
             last_activity: Mutex::new(Instant::now()),
             watcher: Mutex::new(None),
             island_open_behavior: Mutex::new(Self::ISLAND_HOVER_ONLY.to_string()),
+            island_saved: AtomicBool::new(false),
         }
     }
 
@@ -83,6 +92,31 @@ impl ShellState {
         }
     }
 
+    /// Muat pengaturan tersimpan (dipanggil sekali di setup). Nilai rusak/tak ada = default.
+    pub fn load_persisted(&self, storage: &Storage) {
+        let get = |k: &str| storage.get(k).ok().flatten();
+        if let Some(v) = get(KEY_SLEEP_SECS).and_then(|v| v.parse::<u64>().ok()) {
+            self.sleep_after_secs.store(v.min(24 * 3600), Ordering::Relaxed);
+        }
+        if let Some(v) = get(KEY_LOCK_SNAP) {
+            self.lock_snap.store(v == "1", Ordering::Relaxed);
+        }
+        if let Some(v) = get(KEY_ISLAND).filter(|v| v == Self::ISLAND_AUTO_OPEN || v == Self::ISLAND_HOVER_ONLY) {
+            *self.island_open_behavior.lock().unwrap() = v;
+            self.island_saved.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub fn set_sleep_after_secs(&self, storage: &Storage, secs: u64) {
+        self.sleep_after_secs.store(secs, Ordering::Relaxed);
+        save(storage, KEY_SLEEP_SECS, &secs.to_string());
+    }
+
+    pub fn set_lock_snap(&self, storage: &Storage, locked: bool) {
+        self.lock_snap.store(locked, Ordering::Relaxed);
+        save(storage, KEY_LOCK_SNAP, if locked { "1" } else { "0" });
+    }
+
     pub fn lock_snap(&self) -> bool {
         self.lock_snap.load(Ordering::Relaxed)
     }
@@ -91,8 +125,14 @@ impl ShellState {
         self.island_open_behavior.lock().unwrap().clone()
     }
 
-    pub fn set_island_behavior(&self, v: &str) {
+    pub fn island_saved(&self) -> bool {
+        self.island_saved.load(Ordering::Relaxed)
+    }
+
+    pub fn set_island_behavior(&self, storage: &Storage, v: &str) {
         *self.island_open_behavior.lock().unwrap() = v.to_string();
+        self.island_saved.store(true, Ordering::Relaxed);
+        save(storage, KEY_ISLAND, v);
         self.touch();
     }
 
@@ -101,6 +141,13 @@ impl ShellState {
     /// sampai kursor ditaruh ke atas widget, baru island modul muncul.
     pub const ISLAND_AUTO_OPEN: &str = "island_auto_open";
     pub const ISLAND_HOVER_ONLY: &str = "island_hover_only";
+}
+
+/// Gagal simpan tidak fatal: nilai tetap berlaku untuk sesi ini.
+fn save(storage: &Storage, key: &str, value: &str) {
+    if let Err(e) = storage.set(key, value) {
+        eprintln!("[omniwidget] shell: gagal menyimpan {key}: {e}");
+    }
 }
 
 /// Tahanan Deep Sleep berbasis RAII: selama objek ini hidup, widget tidak akan menghancurkan WebView.
@@ -151,5 +198,25 @@ mod tests {
         st.release_hold();
         assert!(!st.is_busy());
         assert!(st.idle_for() < Duration::from_millis(50), "idle harus mulai dari nol setelah selesai");
+    }
+
+    #[test]
+    fn pengaturan_shell_bertahan_setelah_restart() {
+        let storage = Storage::open_in_memory().unwrap();
+        let st = ShellState::new();
+        st.set_sleep_after_secs(&storage, 600);
+        st.set_lock_snap(&storage, true);
+        st.set_island_behavior(&storage, ShellState::ISLAND_AUTO_OPEN);
+
+        let st2 = ShellState::new();
+        st2.load_persisted(&storage);
+        assert_eq!(st2.sleep_after_secs.load(Ordering::Relaxed), 600);
+        assert!(st2.lock_snap());
+        assert_eq!(st2.island_behavior(), ShellState::ISLAND_AUTO_OPEN);
+
+        storage.set(KEY_ISLAND, "ngawur").unwrap();
+        let st3 = ShellState::new();
+        st3.load_persisted(&storage);
+        assert_eq!(st3.island_behavior(), ShellState::ISLAND_HOVER_ONLY, "nilai tak dikenal diabaikan");
     }
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { bridge } from '../../core/bridge';
 import { THEMES, applyTheme } from '../../themes/theme';
 import { AiSection } from './AiSection';
@@ -10,12 +10,26 @@ export default function SettingsModule() {
   const [sleepMin, setSleepMin] = useState(5);
   const [sleepNote, setSleepNote] = useState('');
   const [autostart, setAutostart] = useState(false);
-  const [islandBehavior, setIslandBehavior] = useState<'auto' | 'hover'>(() => { try { return localStorage.getItem('omniwidget.island.behavior') === 'auto' ? 'auto' : 'hover'; } catch { return 'hover'; } });
+  const [islandBehavior, setIslandBehavior] = useState<'auto' | 'hover'>('hover');
+  // Pengguna sudah memilih sebelum snapshot tiba: snapshot basi jangan menimpa.
+  const islandTouched = useRef(false);
 
   // Nilai awal berasal dari Rust (sumber kebenaran), bukan dari state lokal.
   useEffect(() => {
     bridge.invoke<{ lockSnap: boolean; sleepAfterMin: number; islandBehavior: string }>('shell_get_state')
-      .then((s) => { setLock(s.lockSnap); setSleepMin(s.sleepAfterMin); })
+      .then((s) => {
+        setLock(s.lockSnap); setSleepMin(s.sleepAfterMin);
+        if (islandTouched.current) return;
+        const v = s.islandBehavior === 'island_auto_open' ? 'auto' : 'hover';
+        setIslandBehavior(v);
+        // Samakan cermin localStorage yang dibaca shell dengan nilai tersimpan di Rust.
+        try {
+          if (localStorage.getItem('omniwidget.island.behavior') !== v) {
+            localStorage.setItem('omniwidget.island.behavior', v);
+            window.dispatchEvent(new CustomEvent('omni:island-behavior', { detail: v }));
+          }
+        } catch { /* abaikan */ }
+      })
       .catch(() => {});
     bridge.invoke<boolean>('app_autostart_get').then(setAutostart).catch(() => {});
   }, []);
@@ -28,6 +42,7 @@ export default function SettingsModule() {
   const pickSleep = (m: number) => { setSleepMin(m); bridge.invoke('shell_set_sleep_after', { minutes: m }).catch(() => {}); };
 
   const pickIslandBehavior = (v: 'auto' | 'hover') => {
+    islandTouched.current = true;
     setIslandBehavior(v);
     try { localStorage.setItem('omniwidget.island.behavior', v); } catch { /* abaikan */ }
     window.dispatchEvent(new CustomEvent('omni:island-behavior', { detail: v }));

@@ -10,6 +10,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, State, WebviewWindow, WebviewWindowBuilder};
 
 use crate::core::state::ShellState;
+use crate::core::storage::Storage;
 use crate::core::window_manager::{self, Mode, Placement};
 use crate::core::tray;
 
@@ -141,6 +142,7 @@ pub struct ShellSnapshot {
     lock_snap: bool,
     sleep_after_min: u64,
     island_behavior: String,
+    island_saved: bool,
 }
 
 /// Ping aktivitas dari UI (sudah di-throttle di frontend). Hanya mengubah timestamp.
@@ -156,25 +158,26 @@ pub fn shell_get_state(state: State<'_, ShellState>) -> ShellSnapshot {
         lock_snap: state.lock_snap(),
         sleep_after_min: state.sleep_after_secs.load(Ordering::Relaxed) / 60,
         island_behavior: state.island_behavior(),
+        island_saved: state.island_saved(),
     }
 }
 
 /// minutes = 0 menonaktifkan Deep Sleep otomatis.
 #[tauri::command]
-pub fn shell_set_sleep_after(state: State<'_, ShellState>, minutes: u64) {
-    state.sleep_after_secs.store(minutes.min(24 * 60) * 60, Ordering::Relaxed);
+pub fn shell_set_sleep_after(state: State<'_, ShellState>, storage: State<'_, Storage>, minutes: u64) {
+    state.set_sleep_after_secs(&storage, minutes.min(24 * 60) * 60);
     state.touch();
     state.wake_watcher();
 }
 
 /// Ubah perilaku pill saat widget ciut: `island_auto_open` atau `island_hover_only`.
 #[tauri::command]
-pub fn shell_set_island_behavior(state: State<'_, ShellState>, behavior: String) {
+pub fn shell_set_island_behavior(state: State<'_, ShellState>, storage: State<'_, Storage>, behavior: String) {
     let v = behavior.as_str();
     if v != ShellState::ISLAND_AUTO_OPEN && v != ShellState::ISLAND_HOVER_ONLY {
         return; // abaikan nilai tidak dikenali
     }
-    state.set_island_behavior(v);
+    state.set_island_behavior(&storage, v);
 }
 
 /// Tidur manual dari UI. Mengembalikan `false` (dan tidak melakukan apa-apa) bila ada konversi/job

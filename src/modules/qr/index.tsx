@@ -1,5 +1,6 @@
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { listen } from '@tauri-apps/api/event';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { bridge } from '../../core/bridge';
 import { withHold } from '../../core/hold';
 import { buildPayload, classify, contrast, TEMPLATES, type Fields, type Scanned, type Template } from './payload';
@@ -11,11 +12,19 @@ export default function QrModule() {
   const [tab, setTab] = useState<Tab>('make');
   const [results, setResults] = useState<{ items: Scanned[]; source: string } | null>(null);
 
-  // Hasil pindai area layar (overlay) menunggu di Rust: tampilkan begitu modul dibuka.
+  // Hasil pindai area layar (overlay) menunggu di Rust: tampilkan begitu modul dibuka, dan juga saat
+  // panel tetap terpasang (pin) lalu Rust meminta buka ke tab qr lagi.
   useEffect(() => {
-    bridge.invoke<{ texts: string[]; source: string } | null>('qr_take_last')
-      .then((r) => { if (r) { setResults({ items: r.texts.map(classify), source: r.source }); setTab('scan'); } })
+    let alive = true;
+    const take = () => bridge.invoke<{ texts: string[]; source: string } | null>('qr_take_last')
+      .then((r) => { if (alive && r) { setResults({ items: r.texts.map(classify), source: r.source }); setTab('scan'); } })
       .catch(() => {});
+    void take();
+    let off: (() => void) | undefined;
+    listen<{ tab: string }>('shell://open', (e) => { if (e.payload.tab === 'qr') void take(); })
+      .then((u) => (alive ? (off = u) : u()))
+      .catch(() => {});
+    return () => { alive = false; off?.(); };
   }, []);
 
   return (
@@ -163,7 +172,13 @@ function Result({ r }: { r: Scanned }) {
   const [confirm, setConfirm] = useState(false);
   const [show, setShow] = useState(false);
   const [msg, setMsg] = useState('');
-  const copy = (text: string, what = 'Tersalin') => bridge.invoke('clipboard_write', { text }).then(() => { setMsg(what); setTimeout(() => setMsg(''), 1300); });
+  // Timer hapus pesan lama dibatalkan tiap pesan baru agar tidak menghapus pesan galat berikutnya.
+  const msgTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(msgTimer.current), []);
+  const say = (text: string) => { window.clearTimeout(msgTimer.current); setMsg(text); };
+  const copy = (text: string, what = 'Tersalin') => bridge.invoke('clipboard_write', { text })
+    .then(() => { say(what); msgTimer.current = window.setTimeout(() => setMsg(''), 1300); })
+    .catch((e) => say(`Gagal menyalin: ${String(e)}`));
 
   return (
     <div class="qr__res" data-kind={r.kind}>
@@ -174,7 +189,7 @@ function Result({ r }: { r: Scanned }) {
           <div class="qr__row">
             <button type="button" class="btn btn--ghost" onClick={() => void copy(r.text)}>Salin</button>
             {r.safe && (confirm ? (
-              <button type="button" class="btn" onClick={() => bridge.invoke('qr_open_url', { url: r.text }).catch((e) => setMsg(String(e)))}>Ya, buka {r.host}</button>
+              <button type="button" class="btn" onClick={() => bridge.invoke('qr_open_url', { url: r.text }).catch((e) => say(String(e)))}>Ya, buka {r.host}</button>
             ) : (
               <button type="button" class="btn" onClick={() => setConfirm(true)}>Buka…</button>
             ))}
