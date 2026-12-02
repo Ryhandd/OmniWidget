@@ -179,6 +179,11 @@ impl ClipState {
     /// Hapus berkas gambar item yang tergusur/dihapus.
     fn release(&self, items: Vec<Item>) {
         let dir = self.dir();
+        // Pemulihan belum tersimpan (darurat tapi sudah di folder utama): DB bisa masih merujuk berkasnya,
+        // biarkan; dirapikan `retain_only` saat start sehat berikutnya.
+        if self.0.degraded.load(Ordering::SeqCst) && dir == self.0.base_dir {
+            return;
+        }
         for it in items.iter().filter(|i| i.kind == Kind::Image) {
             images::delete(&dir, it.hash);
         }
@@ -402,9 +407,12 @@ impl ClipState {
         if self.0.degraded.load(Ordering::SeqCst) {
             let stale = self.recover_persist(Sealer::new(&key))?;
             self.persist_now()?;
-            // Hapus gambar tergusur hanya setelah riwayat tersimpan.
+            // Hapus gambar tergusur hanya setelah riwayat tersimpan. Pegang `sealer` (seperti `ingest_image`)
+            // dan lewati hash yang sudah masuk lagi ke ring.
             let base = &self.0.base_dir;
-            for h in stale {
+            let _sealer = lock(&self.0.sealer);
+            let r = lock(&self.0.ring);
+            for h in stale.into_iter().filter(|h| r.get(*h).is_none()) {
                 images::delete(base, h);
             }
             return Ok(());

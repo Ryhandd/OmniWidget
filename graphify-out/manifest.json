@@ -165,9 +165,9 @@
     "semantic_hash": "64d55c12ed973e9fe33868012cee739a"
   },
   "src-tauri/src/plugins/clipboard/mod.rs": {
-    "mtime": 1796183270.3856187,
-    "seen": 1796183316.155842,
-    "ast_hash": "ffee51d86a0c43d5e8da375babce549d",
+    "mtime": 1796183926.8002822,
+    "seen": 1796183946.1210563,
+    "ast_hash": "03ad6b21ea2f8d12cb0221a58473f84e",
     "semantic_hash": ""
   },
   "src-tauri/src/plugins/clipboard/privacy.rs": {
