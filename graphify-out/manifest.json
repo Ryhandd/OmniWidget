@@ -147,9 +147,9 @@
     "semantic_hash": "82ff609ca02776a353a596de73c625ce"
   },
   "src-tauri/src/plugins/capture.rs": {
-    "mtime": 1796182454.136486,
-    "seen": 1796182620.9600618,
-    "ast_hash": "0f6c2d997147b8617cbc31a0055b73cd",
+    "mtime": 1796183258.7978253,
+    "seen": 1796183316.1558373,
+    "ast_hash": "1f74c6123c8c6515f84d6fec1c50362f",
     "semantic_hash": ""
   },
   "src-tauri/src/plugins/clipboard/crypto.rs": {
@@ -165,9 +165,9 @@
     "semantic_hash": "64d55c12ed973e9fe33868012cee739a"
   },
   "src-tauri/src/plugins/clipboard/mod.rs": {
-    "mtime": 1796182411.4968152,
-    "seen": 1796182620.9600646,
-    "ast_hash": "f312f90fed2e5633ecc9e24e32f6358a",
+    "mtime": 1796183270.3856187,
+    "seen": 1796183316.155842,
+    "ast_hash": "ffee51d86a0c43d5e8da375babce549d",
     "semantic_hash": ""
   },
   "src-tauri/src/plugins/clipboard/privacy.rs": {
@@ -711,9 +711,9 @@
     "semantic_hash": ""
   },
   "src/modules/sysmon/index.tsx": {
-    "mtime": 1796182551.576591,
-    "seen": 1796182620.960193,
-    "ast_hash": "39c377159e68e0591007bac9a9d96b59",
+    "mtime": 1796183279.9801826,
+    "seen": 1796183316.1559927,
+    "ast_hash": "f14b5f666015f3c1976338ae0be1b27c",
     "semantic_hash": ""
   },
   "src/modules/todo/index.tsx": {
@@ -735,9 +735,9 @@
     "semantic_hash": ""
   },
   "src/shell/App.tsx": {
-    "mtime": 1796182434.2880774,
-    "seen": 1796182620.9602017,
-    "ast_hash": "45847f783f34293b6ecb1123c8e0a1fc",
+    "mtime": 1796183241.9522653,
+    "seen": 1796183316.156003,
+    "ast_hash": "9f2cec75c71dbff53c8c2e09d724de35",
     "semantic_hash": ""
   },
   "src/shell/Handle.tsx": {
@@ -813,9 +813,9 @@
     "semantic_hash": ""
   },
   "src-tauri/src/plugins/converter/doc.rs": {
-    "mtime": 1796181132.428102,
-    "seen": 1796181214.6271353,
-    "ast_hash": "e9b0dd402c6e147ed58a282608342467",
+    "mtime": 1796183254.9479902,
+    "seen": 1796183316.1558523,
+    "ast_hash": "0e60d5929e5244985b861cff1c23daed",
     "semantic_hash": ""
   },
   "src-tauri/src/plugins/converter/layout.rs": {

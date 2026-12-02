@@ -367,7 +367,8 @@ impl ClipState {
     /// Operasi berat (keychain, enkripsi ulang berkas, SQLite): jalankan lewat `blocking`.
     fn apply_patch(&self, p: ClipSettingsPatch) -> Result<ClipSettings, String> {
         let mut cur = self.settings();
-        let explicit_persist = p.persist.is_some();
+        // Hanya perubahan nyata yang mengakhiri mode darurat; persist:false yang sudah false bukan perubahan.
+        let mut persist_changed = false;
         if let Some(v) = p.paused {
             cur.paused = v;
         }
@@ -382,9 +383,10 @@ impl ClipState {
                     self.disable_persist()?;
                 }
                 cur.persist = want;
+                persist_changed = true;
             }
         }
-        if explicit_persist {
+        if persist_changed {
             self.0.degraded.store(false, Ordering::SeqCst);
         }
         *lock(&self.0.settings) = cur;
@@ -398,16 +400,23 @@ impl ClipState {
     fn enable_persist(&self) -> Result<(), String> {
         let key = self.0.keys.load_or_create()?;
         if self.0.degraded.load(Ordering::SeqCst) {
-            self.recover_persist(Sealer::new(&key))?;
-        } else {
-            self.swap_sealer(Sealer::new(&key));
+            let stale = self.recover_persist(Sealer::new(&key))?;
+            self.persist_now()?;
+            // Hapus gambar tergusur hanya setelah riwayat tersimpan.
+            let base = &self.0.base_dir;
+            for h in stale {
+                images::delete(base, h);
+            }
+            return Ok(());
         }
+        self.swap_sealer(Sealer::new(&key));
         self.persist_now()
     }
 
     /// Mode darurat -> persist hidup: gabungkan riwayat tersimpan dengan ring sesi (tanpa duplikat, batas
     /// kapasitas & sematan dijaga), pindahkan gambar sesi ke folder utama. Riwayat tak terbaca = tolak.
-    fn recover_persist(&self, new: Sealer) -> Result<(), String> {
+    /// Mengembalikan hash gambar tergusur; berkasnya dihapus pemanggil setelah `persist_now` sukses.
+    fn recover_persist(&self, new: Sealer) -> Result<Vec<u64>, String> {
         let stored = store::load_all(&self.0.storage, &new)
             .map_err(|e| format!("Riwayat tersimpan tidak bisa dibaca, persistensi tidak dinyalakan: {e}"))?;
         // Kunci keychain baru (kunci lama hilang): riwayat ada tapi tak terbuka, jangan ditimpa.
@@ -449,11 +458,9 @@ impl ClipState {
             images::purge_all(&session);
             let _ = std::fs::remove_dir(&session);
         }
-        for it in evicted.iter().filter(|i| i.kind == Kind::Image && !live.contains(&i.hash)) {
-            images::delete(&base, it.hash);
-        }
+        let stale = evicted.iter().filter(|i| i.kind == Kind::Image && !live.contains(&i.hash)).map(|i| i.hash).collect();
         self.changed();
-        Ok(())
+        Ok(stale)
     }
 
     fn disable_persist(&self) -> Result<(), String> {

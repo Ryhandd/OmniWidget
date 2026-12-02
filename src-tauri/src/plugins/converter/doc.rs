@@ -1008,15 +1008,22 @@ fn read_docx(path: &Path) -> Result<Vec<Block>, ConvError> {
     let file = std::fs::File::open(path)?;
     let mut archive = zip::ZipArchive::new(file)
         .map_err(|e| ConvError::Doc(format!("DOCX tidak valid: {e}")))?;
+    // Batas ukuran hasil dekompresi: lindungi dari zip bomb.
+    const MAX_DOC_XML: u64 = 64 * 1024 * 1024;
+    const MAX_NUMBERING_XML: u64 = 4 * 1024 * 1024;
     let mut xml = String::new();
-    archive
+    let part = archive
         .by_name("word/document.xml")
-        .map_err(|e| ConvError::Doc(format!("Bagian document.xml tidak ditemukan: {e}")))?
-        .read_to_string(&mut xml)?;
-    // numbering.xml opsional: tanpa itu semua daftar dianggap bullet.
+        .map_err(|e| ConvError::Doc(format!("Bagian document.xml tidak ditemukan: {e}")))?;
+    part.take(MAX_DOC_XML + 1).read_to_string(&mut xml)?;
+    if xml.len() as u64 > MAX_DOC_XML {
+        return Err(ConvError::Doc("Isi DOCX terlalu besar untuk dikonversi".into()));
+    }
+    // numbering.xml opsional: tanpa itu (atau bila terlalu besar) semua daftar dianggap bullet.
     let mut numbering_xml = String::new();
     let has_numbering = match archive.by_name("word/numbering.xml") {
-        Ok(mut f) => f.read_to_string(&mut numbering_xml).is_ok(),
+        Ok(f) => f.take(MAX_NUMBERING_XML + 1).read_to_string(&mut numbering_xml).is_ok()
+            && numbering_xml.len() as u64 <= MAX_NUMBERING_XML,
         Err(_) => false,
     };
     let numbering = if has_numbering { parse_numbering(&numbering_xml) } else { HashMap::new() };

@@ -84,7 +84,12 @@ pub fn cleanup(app: &AppHandle) {
     let Some(st) = app.try_state::<CaptureState>() else { return };
     // Slot `mode` dipegang sampai widget tampil lagi: capture_start berikutnya tidak melihat status
     // tersembunyi yang basi.
-    let mut mode = st.mode.lock().unwrap();
+    let mode = st.mode.lock().unwrap();
+    cleanup_locked(app, &st, mode);
+}
+
+/// Isi `cleanup` dengan guard `mode` sudah dipegang; slot dilepas paling akhir.
+fn cleanup_locked(app: &AppHandle, st: &CaptureState, mut mode: std::sync::MutexGuard<'_, Option<String>>) {
     st.snap.lock().unwrap().take();
     if std::mem::take(&mut *st.main_was_visible.lock().unwrap()) {
         if let Some(w) = app.get_webview_window(lifecycle::MAIN) {
@@ -95,9 +100,12 @@ pub fn cleanup(app: &AppHandle) {
 }
 
 /// `cleanup` hanya bila sesi `token` masih pemilik slot (bukan sesi lain yang menggantikan).
+/// Token dicek di bawah guard `mode` yang sama (token baru juga dibuat di bawahnya).
 fn cleanup_if_owner(app: &AppHandle, token: u64) {
-    if app.try_state::<CaptureState>().is_some_and(|st| st.session.load(Ordering::SeqCst) == token) {
-        cleanup(app);
+    let Some(st) = app.try_state::<CaptureState>() else { return };
+    let mode = st.mode.lock().unwrap();
+    if st.session.load(Ordering::SeqCst) == token {
+        cleanup_locked(app, &st, mode);
     }
 }
 

@@ -91,6 +91,8 @@ function TopApps() {
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [step, setStep] = useState<'idle' | 'confirm' | 'force'>('idle');
   const [msg, setMsg] = useState('');
+  // Grup yang terverifikasi masih hidup: target paksa tutup, lepas dari daftar 10 teratas.
+  const [survivors, setSurvivors] = useState<Group[]>([]);
 
   const recheck = useRef<number | undefined>(undefined);
   // Nama aplikasi yang diminta tutup dan belum dicek ulang (gabungan beberapa permintaan).
@@ -106,7 +108,7 @@ function TopApps() {
     return () => { alive = false; clearInterval(t); };
   }, []);
 
-  const chosen = (list ?? []).filter((g) => sel.has(g.name));
+  const chosen = step === 'force' ? survivors : (list ?? []).filter((g) => sel.has(g.name));
   const pids = chosen.flatMap((g) => g.pids);
 
   const close = async (force: boolean) => {
@@ -125,6 +127,7 @@ function TopApps() {
           if (still.length) {
             // Pilihan diarahkan ke yang masih hidup agar paksa tutup mengenai semuanya.
             setSel(new Set(still.map((g) => g.name)));
+            setSurvivors(still);
             setStep('force'); setMsg(`${still.map((g) => g.name).join(', ')} masih berjalan (mungkin menunggu simpan).`);
           }
           else { setStep('idle'); setSel(new Set()); }

@@ -190,6 +190,8 @@ export function App() {
         // hanya bila Rust belum punya pilihan tersimpan.
         else if (!s.islandSaved && read('omniwidget.island.behavior') === 'auto')
           bridge.invoke('shell_set_island_behavior', { behavior: 'island_auto_open' }).catch(() => {});
+        // Pilihan "hover" yang tersimpan di Rust menang atas sisa localStorage.
+        else if (s.islandSaved) setIslandBehavior('hover');
       })
       .catch(() => {});
     document.documentElement.dataset.island = phaseRef.current;
