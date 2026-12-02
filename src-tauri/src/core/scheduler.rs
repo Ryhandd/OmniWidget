@@ -74,20 +74,27 @@ pub fn start(app: &AppHandle) {
         .spawn(move || loop {
             let sources: Vec<Arc<dyn Timed>> = a.state::<Scheduler>().sources.lock().unwrap().clone();
             let now = now_ms();
-            for s in &sources {
+            let mut fired = vec![false; sources.len()];
+            for (i, s) in sources.iter().enumerate() {
                 if s.next_due(&a).is_some_and(|due| due <= now) {
                     s.fire(&a, now);
+                    fired[i] = true;
                 }
             }
             // Setelah fire, sumber mungkin punya tenggat baru (sudah lewat = macet, atau di depan).
             let now2 = now_ms();
-            let (mut stuck, mut next) = (false, None::<i64>);
-            for s in &sources {
+            let (mut stuck, mut fresh, mut next) = (false, false, None::<i64>);
+            for (i, s) in sources.iter().enumerate() {
                 match s.next_due(&a) {
+                    // Baru jatuh tempo (belum dicoba putaran ini): jalankan segera, bukan macet.
+                    Some(due) if due <= now2 && !fired[i] => fresh = true,
                     Some(due) if due <= now2 => stuck = true,
                     Some(due) => next = Some(next.map_or(due, |n| n.min(due))),
                     None => {}
                 }
+            }
+            if fresh {
+                continue;
             }
             if stuck {
                 spins = spins.saturating_add(1);

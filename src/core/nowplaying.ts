@@ -281,8 +281,9 @@ export function useMusicTick(active: boolean) {
   }, [active]);
 }
 
-export function useVolumeOnce() {
+/** Baca volume saat mount dan tiap kali sesi media mulai tersedia (mis. Spotify dibuka belakangan). */
+export function useVolumeOnce(available = true) {
   useEffect(() => {
-    void music.refreshVolume();
-  }, []);
+    if (available) void music.refreshVolume();
+  }, [available]);
 }

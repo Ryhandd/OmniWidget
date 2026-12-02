@@ -291,7 +291,7 @@ pub fn sysmon_trim_self(app: AppHandle, state: State<'_, SysState>) -> Result<Tr
 }
 
 /// Tab ditinggalkan: lepas seluruh struktur sysinfo (daftar proses bisa ratusan KB).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn sysmon_stop(state: State<'_, SysState>) {
     state.sys.lock().unwrap().take();
     release_heap();

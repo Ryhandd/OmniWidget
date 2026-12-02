@@ -58,7 +58,13 @@ pub fn write(
         }
         let (w, h) = (page.width().value, page.height().value);
         let lines = layout::build_lines(extract_chars(&page));
-        let images = extract_images(&page, document, w, h, !lines.is_empty(), &mut image_count, &mut image_bytes);
+        let mut oversized = None;
+        let images = extract_images(&page, document, w, h, !lines.is_empty(), &mut image_count, &mut image_bytes, &mut oversized);
+        // Halaman tanpa teks yang gambarnya dilewati karena terlalu besar akan jadi kosong: gagal jelas,
+        // jangan laporkan selesai.
+        if let (true, true, Some(px)) = (lines.is_empty(), images.is_empty(), oversized) {
+            return Err(ConvError::PixelBomb(px / 1_000_000, MAX_IMAGE_PIXELS / 1_000_000));
+        }
         pages.push(PageData { w, h, lines, images });
         progress(0.05 + 0.7 * ((i + 1) as f32 / total as f32));
     }
@@ -324,6 +330,7 @@ fn extract_images(
     has_text: bool,
     count: &mut usize,
     bytes: &mut usize,
+    oversized: &mut Option<u64>,
 ) -> Vec<PageImage> {
     let mut out = Vec::new();
     for object in page.objects().iter() {
@@ -347,7 +354,12 @@ fn extract_images(
         }
         // Cek ukuran mentah dari metadata dulu: dekode gambar raksasa bisa menghabiskan RAM.
         let (Ok(iw), Ok(ih)) = (image.width(), image.height()) else { continue };
-        if iw <= 0 || ih <= 0 || iw as u64 * ih as u64 > MAX_IMAGE_PIXELS {
+        if iw <= 0 || ih <= 0 {
+            continue;
+        }
+        let px = iw as u64 * ih as u64;
+        if px > MAX_IMAGE_PIXELS {
+            *oversized = Some(oversized.map_or(px, |o| o.max(px)));
             continue;
         }
         let Ok(img) = image.get_processed_image(document) else { continue };

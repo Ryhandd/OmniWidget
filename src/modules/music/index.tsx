@@ -33,7 +33,7 @@ export default function MusicModule() {
   const [tab, setTab] = useState<Tab>('history');
   const [drag, setDrag] = useState<number | null>(null);
   const snap = s.snap;
-  useVolumeOnce();
+  useVolumeOnce(!!snap?.available);
   useMusicTick(!!snap?.playing);
 
   if (!snap?.available || !snap.title) {

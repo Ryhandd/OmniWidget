@@ -36,8 +36,13 @@ const setAnchor = (id: number, day: number | null) => {
     localStorage.setItem(ANCHOR_KEY, JSON.stringify(a));
   } catch { /* penyimpanan tidak tersedia: abaikan */ }
 };
-// Tugas yang berdering sudah dibereskan dari UI: hapus chip di pill tanpa menunggu Rust.
-const clearRing = (t: Task) => { if (t.reminded && !t.done) indicators.apply({ id: 'todo', clear: true }); };
+// Tugas yang berdering sudah dibereskan dari UI: hapus chip di pill tanpa menunggu Rust, tapi hanya
+// bila tidak ada tugas lain yang masih berdering (chip dipakai bersama).
+const clearRing = (t: Task, all: Task[]) => {
+  if (!t.reminded || t.done) return;
+  if (all.some((o) => o.id !== t.id && o.reminded && !o.done && o.remindAt != null)) return;
+  indicators.apply({ id: 'todo', clear: true });
+};
 
 const toLocalInput = (ms: number | null) => {
   if (!ms) return '';
@@ -99,7 +104,7 @@ export default function TodoModule() {
         const shift = next - t.dueAt;
         await api.update(t.id, { ...toInput(t), dueAt: next, remindAt: t.remindAt ? t.remindAt + shift : null });
         if (anchor) setAnchor(t.id, anchor);
-        clearRing(t);
+        clearRing(t, tasks ?? []);
       } else {
         await api.done(t.id, !t.done);
       }
@@ -119,8 +124,12 @@ export default function TodoModule() {
       onEdit={() => setEdit(edit === t.id ? null : t.id)}
       onToggle={() => void toggle(t)}
       onSnooze={(m) => api.snooze(t.id, m).then(load).catch((e) => setErr(String(e)))}
-      onDelete={() => api.remove(t.id).then(() => { setAnchor(t.id, null); clearRing(t); void load(); }).catch((e) => setErr(String(e)))}
-      onSave={(inp) => api.update(t.id, inp).then(() => { setAnchor(t.id, null); setEdit(null); void load(); }).catch((e) => setErr(String(e)))}
+      onDelete={() => api.remove(t.id).then(() => { setAnchor(t.id, null); clearRing(t, tasks ?? []); void load(); }).catch((e) => setErr(String(e)))}
+      onSave={(inp) => api.update(t.id, inp).then(() => {
+        // Jangkar bulanan direset hanya bila jadwal (tenggat/pengulangan) berubah.
+        if (inp.dueAt !== t.dueAt || inp.repeat !== t.repeat) setAnchor(t.id, null);
+        setEdit(null); void load();
+      }).catch((e) => setErr(String(e)))}
     />
   );
 

@@ -437,14 +437,19 @@ impl ClipState {
             }
             evicted.extend(merged.push(it));
         }
+        // Hash yang masih dirujuk ring akhir: berkasnya jangan ikut dihapus.
+        let live: std::collections::HashSet<u64> = merged.image_hashes().into_iter().collect();
         *r = merged;
         *slot = new;
         *lock(&self.0.img_dir) = base.clone();
         drop(r);
         drop(slot);
-        images::purge_all(&session);
-        let _ = std::fs::remove_dir(&session);
-        for it in evicted.iter().filter(|i| i.kind == Kind::Image) {
+        // Percobaan ulang setelah pemulihan selesai: `session` sudah = folder utama, jangan dikosongkan.
+        if session != base {
+            images::purge_all(&session);
+            let _ = std::fs::remove_dir(&session);
+        }
+        for it in evicted.iter().filter(|i| i.kind == Kind::Image && !live.contains(&i.hash)) {
             images::delete(&base, it.hash);
         }
         self.changed();
@@ -504,8 +509,12 @@ impl ClipState {
             }
         } else {
             // Riwayat hanya di memori: berkas gambar sementara tidak boleh tertinggal. Mode darurat memakai
-            // subfolder sesi, jadi berkas riwayat persisten tidak tersentuh.
-            images::purge_all(&self.dir());
+            // subfolder sesi, jadi berkas riwayat persisten tidak tersentuh. Pemulihan yang sudah pindah ke
+            // folder utama tapi gagal menyimpan: berkas utama tetap dibiarkan.
+            let dir = self.dir();
+            if !(self.0.degraded.load(Ordering::SeqCst) && dir == self.0.base_dir) {
+                images::purge_all(&dir);
+            }
         }
     }
 }

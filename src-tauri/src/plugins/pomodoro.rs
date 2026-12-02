@@ -176,6 +176,17 @@ impl Pomo {
     }
 }
 
+/// State tersimpan versi lama tanpa `activeMs`: waktu yang sudah terpakai = durasi - sisa segmen.
+fn parse_state(json: &str) -> Pomo {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return Pomo::default() };
+    let legacy = v.get("activeMs").is_none();
+    let mut p: Pomo = serde_json::from_value(v).unwrap_or_default();
+    if legacy && p.phase != Phase::Idle && p.started_at.is_some() {
+        p.active_ms = (p.config.clamped().duration_ms(p.phase) - p.remaining_ms).max(0);
+    }
+    p
+}
+
 pub struct PomoState {
     inner: Mutex<Pomo>,
 }
@@ -309,7 +320,7 @@ fn migrate(c: &rusqlite::Connection) -> rusqlite::Result<()> {
 pub fn setup(app: &AppHandle) -> Result<(), String> {
     let storage = app.state::<Storage>();
     storage.with_conn(|c| migrate(c).map_err(|e| e.to_string()))?;
-    let mut p: Pomo = storage.get(STATE_KEY).ok().flatten().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let mut p = storage.get(STATE_KEY).ok().flatten().map(|s| parse_state(&s)).unwrap_or_default();
     p.config = p.config.clamped();
     app.manage(PomoState { inner: Mutex::new(p) });
     // Fase yang berakhir saat aplikasi mati akan langsung ditembakkan oleh scheduler (ends_at <= now).
@@ -448,6 +459,19 @@ mod tests {
         let log = p.finish(120 * 60_000, true).unwrap();
         assert_eq!(log, (Phase::Focus, 0, 55 * 60_000, 25 * 60_000, true));
         assert_eq!(p.active_ms, 0, "fase baru mulai dari nol");
+    }
+
+    #[test]
+    fn state_lama_tanpa_active_ms_dimigrasi() {
+        let mut p = Pomo { config: cfg(false), ..Default::default() };
+        p.enter(Phase::Focus, false, 0);
+        p.started_at = Some(0);
+        p.remaining_ms = 15 * 60_000;
+        p.active_ms = 7;
+        let mut v = serde_json::to_value(p).unwrap();
+        assert_eq!(parse_state(&v.to_string()).active_ms, 7, "nilai eksplisit dipertahankan");
+        v.as_object_mut().unwrap().remove("activeMs");
+        assert_eq!(parse_state(&v.to_string()).active_ms, 10 * 60_000);
     }
 
     #[test]

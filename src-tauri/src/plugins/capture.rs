@@ -82,13 +82,16 @@ impl Snap {
 /// Bersihkan semua state transien + tampilkan lagi widget. Aman dipanggil berulang.
 pub fn cleanup(app: &AppHandle) {
     let Some(st) = app.try_state::<CaptureState>() else { return };
+    // Slot `mode` dipegang sampai widget tampil lagi: capture_start berikutnya tidak melihat status
+    // tersembunyi yang basi.
+    let mut mode = st.mode.lock().unwrap();
     st.snap.lock().unwrap().take();
-    st.mode.lock().unwrap().take();
     if std::mem::take(&mut *st.main_was_visible.lock().unwrap()) {
         if let Some(w) = app.get_webview_window(lifecycle::MAIN) {
             let _ = w.show();
         }
     }
+    mode.take();
 }
 
 /// `cleanup` hanya bila sesi `token` masih pemilik slot (bukan sesi lain yang menggantikan).

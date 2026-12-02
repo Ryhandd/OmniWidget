@@ -33,6 +33,8 @@ pub struct ShellState {
     watcher: Mutex<Option<Thread>>,
     /// Mode tampilan pill saat ciut. Default = hover-only (cuma jam).
     island_open_behavior: Mutex<String>,
+    /// Pengguna pernah menyimpan perilaku island (bukan sekadar default).
+    island_saved: AtomicBool,
 }
 
 impl ShellState {
@@ -47,6 +49,7 @@ impl ShellState {
             last_activity: Mutex::new(Instant::now()),
             watcher: Mutex::new(None),
             island_open_behavior: Mutex::new(Self::ISLAND_HOVER_ONLY.to_string()),
+            island_saved: AtomicBool::new(false),
         }
     }
 
@@ -100,6 +103,7 @@ impl ShellState {
         }
         if let Some(v) = get(KEY_ISLAND).filter(|v| v == Self::ISLAND_AUTO_OPEN || v == Self::ISLAND_HOVER_ONLY) {
             *self.island_open_behavior.lock().unwrap() = v;
+            self.island_saved.store(true, Ordering::Relaxed);
         }
     }
 
@@ -121,8 +125,13 @@ impl ShellState {
         self.island_open_behavior.lock().unwrap().clone()
     }
 
+    pub fn island_saved(&self) -> bool {
+        self.island_saved.load(Ordering::Relaxed)
+    }
+
     pub fn set_island_behavior(&self, storage: &Storage, v: &str) {
         *self.island_open_behavior.lock().unwrap() = v.to_string();
+        self.island_saved.store(true, Ordering::Relaxed);
         save(storage, KEY_ISLAND, v);
         self.touch();
     }

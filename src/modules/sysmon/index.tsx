@@ -93,6 +93,8 @@ function TopApps() {
   const [msg, setMsg] = useState('');
 
   const recheck = useRef<number | undefined>(undefined);
+  // Nama aplikasi yang diminta tutup dan belum dicek ulang (gabungan beberapa permintaan).
+  const pending = useRef<Set<string>>(new Set());
   useEffect(() => () => clearTimeout(recheck.current), []); // unmount: batalkan cek ulang 2,5 dtk
 
   // Enumerasi proses paling mahal: 3 dtk, hanya saat panel ini terbuka.
@@ -113,11 +115,18 @@ function TopApps() {
       setMsg(`${n} proses ${force ? 'dipaksa tutup' : 'diminta tutup'}.`);
       if (!force) {
         // Aplikasi yang menolak (mis. ada dokumen belum disimpan) tetap hidup: tawarkan paksa tutup.
+        chosen.forEach((g) => pending.current.add(g.name));
         clearTimeout(recheck.current);
         recheck.current = window.setTimeout(async () => {
+          const names = pending.current;
+          pending.current = new Set();
           const now = await bridge.invoke<Group[]>('sysmon_top', { limit: 30 }).catch(() => []);
-          const still = now.filter((g) => sel.has(g.name));
-          if (still.length) { setStep('force'); setMsg(`${still.map((g) => g.name).join(', ')} masih berjalan (mungkin menunggu simpan).`); }
+          const still = now.filter((g) => names.has(g.name));
+          if (still.length) {
+            // Pilihan diarahkan ke yang masih hidup agar paksa tutup mengenai semuanya.
+            setSel(new Set(still.map((g) => g.name)));
+            setStep('force'); setMsg(`${still.map((g) => g.name).join(', ')} masih berjalan (mungkin menunggu simpan).`);
+          }
           else { setStep('idle'); setSel(new Set()); }
         }, 2500);
       } else { setStep('idle'); setSel(new Set()); }

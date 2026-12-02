@@ -95,8 +95,16 @@ fn normalize_base_url(raw: &str) -> Result<String, String> {
 /// Skema + host:port, huruf kecil. Dipakai untuk mendeteksi pindah server.
 fn origin_of(url: &str) -> String {
     let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
-    let host_port = rest.split(|c| c == '/' || c == '?' || c == '#').next().unwrap_or("");
-    format!("{}://{}", scheme.to_ascii_lowercase(), host_port.to_ascii_lowercase())
+    let host_port = rest.split(|c| c == '/' || c == '?' || c == '#').next().unwrap_or("").to_ascii_lowercase();
+    let scheme = scheme.to_ascii_lowercase();
+    // Port bawaan skema dianggap sama dengan tanpa port (https://x == https://x:443).
+    let default = match scheme.as_str() {
+        "https" => Some(":443"),
+        "http" => Some(":80"),
+        _ => None,
+    };
+    let host_port = default.and_then(|d| host_port.strip_suffix(d)).unwrap_or(&host_port);
+    format!("{scheme}://{host_port}")
 }
 
 /// Penyedia atau origin berubah: key lama tidak boleh ikut terkirim ke server baru.
@@ -420,6 +428,7 @@ mod tests {
         assert!(endpoint_changed(&a, &cfg(Provider::Openai, "http://localhost:11434/v1")));
         assert!(endpoint_changed(&a, &cfg(Provider::Openai, "https://openrouter.ai/api/v1")));
         assert!(endpoint_changed(&a, &cfg(Provider::Openai, "https://api.openai.com:8443/v1")));
+        assert!(!endpoint_changed(&a, &cfg(Provider::Openai, "https://api.openai.com:443/v1")));
         assert!(endpoint_changed(&a, &cfg(Provider::Anthropic, "https://api.openai.com/v1")));
     }
 

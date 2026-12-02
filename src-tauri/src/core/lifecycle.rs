@@ -142,6 +142,7 @@ pub struct ShellSnapshot {
     lock_snap: bool,
     sleep_after_min: u64,
     island_behavior: String,
+    island_saved: bool,
 }
 
 /// Ping aktivitas dari UI (sudah di-throttle di frontend). Hanya mengubah timestamp.
@@ -157,6 +158,7 @@ pub fn shell_get_state(state: State<'_, ShellState>) -> ShellSnapshot {
         lock_snap: state.lock_snap(),
         sleep_after_min: state.sleep_after_secs.load(Ordering::Relaxed) / 60,
         island_behavior: state.island_behavior(),
+        island_saved: state.island_saved(),
     }
 }
 

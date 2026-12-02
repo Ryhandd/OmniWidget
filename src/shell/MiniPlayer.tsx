@@ -18,7 +18,7 @@ export function MiniPlayer({ onOpen }: { onOpen: () => void }) {
   const s = useNowPlaying();
   const [volOpen, setVolOpen] = useState(false);
   const snap = s.snap;
-  useVolumeOnce();
+  useVolumeOnce(!!snap?.available);
   useMusicTick(!!snap?.playing);
 
   if (!snap?.available || !snap.title) return null;

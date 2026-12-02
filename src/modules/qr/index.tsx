@@ -1,6 +1,6 @@
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
 import { listen } from '@tauri-apps/api/event';
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { bridge } from '../../core/bridge';
 import { withHold } from '../../core/hold';
 import { buildPayload, classify, contrast, TEMPLATES, type Fields, type Scanned, type Template } from './payload';
@@ -172,9 +172,13 @@ function Result({ r }: { r: Scanned }) {
   const [confirm, setConfirm] = useState(false);
   const [show, setShow] = useState(false);
   const [msg, setMsg] = useState('');
+  // Timer hapus pesan lama dibatalkan tiap pesan baru agar tidak menghapus pesan galat berikutnya.
+  const msgTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(msgTimer.current), []);
+  const say = (text: string) => { window.clearTimeout(msgTimer.current); setMsg(text); };
   const copy = (text: string, what = 'Tersalin') => bridge.invoke('clipboard_write', { text })
-    .then(() => { setMsg(what); setTimeout(() => setMsg(''), 1300); })
-    .catch((e) => setMsg(`Gagal menyalin: ${String(e)}`));
+    .then(() => { say(what); msgTimer.current = window.setTimeout(() => setMsg(''), 1300); })
+    .catch((e) => say(`Gagal menyalin: ${String(e)}`));
 
   return (
     <div class="qr__res" data-kind={r.kind}>
@@ -185,7 +189,7 @@ function Result({ r }: { r: Scanned }) {
           <div class="qr__row">
             <button type="button" class="btn btn--ghost" onClick={() => void copy(r.text)}>Salin</button>
             {r.safe && (confirm ? (
-              <button type="button" class="btn" onClick={() => bridge.invoke('qr_open_url', { url: r.text }).catch((e) => setMsg(String(e)))}>Ya, buka {r.host}</button>
+              <button type="button" class="btn" onClick={() => bridge.invoke('qr_open_url', { url: r.text }).catch((e) => say(String(e)))}>Ya, buka {r.host}</button>
             ) : (
               <button type="button" class="btn" onClick={() => setConfirm(true)}>Buka…</button>
             ))}
