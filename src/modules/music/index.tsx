@@ -4,6 +4,9 @@ import {
   appLabel,
   fmtTime,
   interpolatePosition,
+  linkKind,
+  MUSIC_SOURCES,
+  sourceOfUri,
   progressPct,
   repeatLabel,
   songSearchUri,
@@ -33,6 +36,8 @@ export default function MusicModule() {
   const [tab, setTab] = useState<Tab>('history');
   const [drag, setDrag] = useState<number | null>(null);
   const snap = s.snap;
+  const src = MUSIC_SOURCES[s.source];
+  const plCount = s.playlists.filter((p) => sourceOfUri(p.uri) === s.source).length;
   useVolumeOnce(!!snap?.available);
   useMusicTick(!!snap?.playing);
 
@@ -42,19 +47,27 @@ export default function MusicModule() {
         <div class="mus__empty">
           <span class="mus__emptyico" aria-hidden="true"><NoteIcon /></span>
           <h3>Belum ada musik</h3>
-          <p>
-            Buka Spotify dan putar satu lagu. OmniWidget membaca sesi media Windows — tanpa login,
-            tanpa API key, dan tetap bekerja di akun Free.
-          </p>
+          {s.source === 'ytmusic' ? (
+            <p>
+              Buka YouTube Music di browser dan putar satu lagu. Gratis dengan iklan, tanpa Premium.
+              Biarkan tab-nya tetap terbuka; kontrolnya ada di sini.
+            </p>
+          ) : (
+            <p>
+              Buka Spotify dan putar satu lagu. OmniWidget membaca sesi media Windows — tanpa login,
+              tanpa API key, dan tetap bekerja di akun Free.
+            </p>
+          )}
           <div class="mus__emptyact">
-            <button type="button" class="btn" onClick={() => void music.openUri('spotify:')}>
-              Buka Spotify
+            <button type="button" class="btn" onClick={() => void music.openHome()}>
+              Buka {src.name}
             </button>
             <button type="button" class="btn btn--ghost" onClick={() => void music.refresh()}>
               Coba lagi
             </button>
           </div>
           {s.error && <p class="err mus__fine">{s.error}</p>}
+          <p class="mus__fine">Ganti sumber musik di Pengaturan → Musik.</p>
         </div>
       </div>
     );
@@ -203,7 +216,7 @@ export default function MusicModule() {
           onClick={() => setTab('playlists')}
         >
           <span aria-hidden="true" class="mus__pl">≡</span> Playlist
-          {s.playlists.length > 0 && <span class="mus__count">{s.playlists.length}</span>}
+          {plCount > 0 && <span class="mus__count">{plCount}</span>}
         </button>
       </div>
 
@@ -211,7 +224,8 @@ export default function MusicModule() {
         <History
           items={s.history}
           playingKey={snap.artKey}
-          onOpen={(q) => void music.openUri(q)}
+          sourceName={src.name}
+          onOpen={(t) => void music.openUri(songSearchUri(t, s.source))}
           onClear={() => music.clearHistory()}
         />
       ) : (
@@ -224,12 +238,14 @@ export default function MusicModule() {
 function History({
   items,
   playingKey,
+  sourceName,
   onOpen,
   onClear,
 }: {
   items: ReturnType<typeof useNowPlaying>['history'];
   playingKey: string;
-  onOpen: (uri: string) => void;
+  sourceName: string;
+  onOpen: (track: ReturnType<typeof useNowPlaying>['history'][number]) => void;
   onClear: () => void;
 }) {
   if (!items.length) {
@@ -254,8 +270,8 @@ function History({
                 type="button"
                 class="mus__row"
                 data-current={current ? '' : undefined}
-                title={`Cari "${h.title}" di Spotify`}
-                onClick={() => onOpen(songSearchUri(h))}
+                title={`Cari "${h.title}" di ${sourceName}`}
+                onClick={() => onOpen(h)}
               >
                 <span class="mus__num" aria-hidden="true">{current ? '▶' : i + 1}</span>
                 <span class="mus__rowmeta">
@@ -275,6 +291,9 @@ function History({
 
 function Playlists() {
   const s = useNowPlaying();
+  const yt = s.source === 'ytmusic';
+  const name0 = MUSIC_SOURCES[s.source].name;
+  const shown = s.playlists.filter((p) => sourceOfUri(p.uri) === s.source);
   const [name, setName] = useState('');
   const [link, setLink] = useState('');
   const [bad, setBad] = useState(false);
@@ -304,7 +323,7 @@ function Playlists() {
           <input
             class={`field${bad ? ' mus__field--bad' : ''}`}
             type="text"
-            placeholder="Tempel tautan Spotify…"
+            placeholder={`Tempel tautan ${name0}…`}
             value={link}
             onInput={(e) => { setLink((e.currentTarget as HTMLInputElement).value); setBad(false); }}
           />
@@ -312,33 +331,40 @@ function Playlists() {
             <PlusIcon />
           </button>
         </div>
-        {bad && <p class="err mus__fine">Tautan tidak dikenali. Tempel tautan open.spotify.com atau spotify:playlist:…</p>}
+        {bad && (
+          <p class="err mus__fine">
+            {yt
+              ? 'Tautan tidak dikenali. Tempel tautan music.youtube.com, youtube.com/playlist?list=… atau youtu.be/…'
+              : 'Tautan tidak dikenali. Tempel tautan open.spotify.com atau spotify:playlist:…'}
+          </p>
+        )}
       </form>
 
       <div class="mus__listhead">
         <span>Pintasan playlist</span>
-        <button type="button" class="mus__link" onClick={() => void music.openUri('spotify:')}>Buka beranda</button>
+        <button type="button" class="mus__link" onClick={() => void music.openHome()}>Buka beranda</button>
       </div>
 
-      {s.playlists.length === 0 ? (
+      {shown.length === 0 ? (
         <p class="mus__hint">
-          Tambahkan tautan playlist/album/lagu. Klik pintasan untuk membukanya di aplikasi Spotify —
-          pemutaran langsung butuh Premium, jadi ini jalan terbaik untuk akun Free.
+          {yt
+            ? 'Tambahkan tautan playlist/album/lagu YouTube Music. Klik pintasan untuk membukanya di browser; lagu langsung bisa dikontrol dari sini.'
+            : 'Tambahkan tautan playlist/album/lagu. Klik pintasan untuk membukanya di aplikasi Spotify — pemutaran langsung butuh Premium, jadi ini jalan terbaik untuk akun Free.'}
         </p>
       ) : (
         <ul class="mus__rows">
-          {s.playlists.map((p) => (
+          {shown.map((p) => (
             <li key={p.id} class="mus__plrow">
               <button
                 type="button"
                 class="mus__row"
-                title={`Buka ${p.name} di Spotify`}
+                title={`Buka ${p.name} di ${name0}`}
                 onClick={() => void music.openUri(p.uri)}
               >
                 <span class="mus__num" aria-hidden="true">♫</span>
                 <span class="mus__rowmeta">
                   <span class="mus__rowtitle">{p.name}</span>
-                  <span class="mus__rowsub">{p.uri.replace(/^spotify:/, '').split(':')[0]}</span>
+                  <span class="mus__rowsub">{linkKind(p.uri)}</span>
                 </span>
                 <ExternalIcon />
               </button>

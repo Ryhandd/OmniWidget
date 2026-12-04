@@ -3,11 +3,14 @@
 import { useEffect, useState } from 'preact/hooks';
 import { bridge } from './bridge';
 import {
+  homeUri,
   parseHistory,
+  parseLink,
   parsePlaylists,
-  parseSpotifyLink,
+  parseSource,
   pushHistory,
   type HistoryEntry,
+  type MusicSource,
   type PlaylistShortcut,
   type RepeatMode,
   type Snapshot,
@@ -22,10 +25,13 @@ export type MusicState = {
   volume: number | null;
   history: HistoryEntry[];
   playlists: PlaylistShortcut[];
+  /** Sumber musik pilihan: menentukan sesi media mana yang diutamakan dan tautan apa yang dibuka. */
+  source: MusicSource;
 };
 
 const HISTORY_KEY = 'omniwidget.music.history.v1';
 const PLAYLIST_KEY = 'omniwidget.music.playlists.v1';
+const SOURCE_KEY = 'omniwidget.music.source.v1';
 
 const ls = {
   get(k: string) {
@@ -44,6 +50,7 @@ let state: MusicState = {
   volume: null,
   history: parseHistory(ls.get(HISTORY_KEY)),
   playlists: parsePlaylists(ls.get(PLAYLIST_KEY)),
+  source: parseSource(ls.get(SOURCE_KEY)),
 };
 
 const subs = new Set<() => void>();
@@ -81,11 +88,16 @@ function friendlyError(e: unknown): string {
   return msg || 'Gagal membaca sesi media Windows.';
 }
 
+/** Argumen `prefer` untuk Rust: sesi mana yang diutamakan saat beberapa aplikasi memutar media. */
+function prefer() {
+  return state.source === 'ytmusic' ? 'browser' : 'spotify';
+}
+
 async function poll() {
   if (inflight) return;
   inflight = true;
   try {
-    const snap = await bridge.invoke<Snapshot>('nowplaying_state', { knownArt: artKey || null });
+    const snap = await bridge.invoke<Snapshot>('nowplaying_state', { knownArt: artKey || null, prefer: prefer() });
     let art = state.art;
     if (snap.art) {
       art = snap.art;
@@ -160,7 +172,7 @@ export const music = {
       if (next !== snap) update({ snap: next, fetchedAt: Date.now() });
     }
     try {
-      await bridge.invoke('nowplaying_control', { action, value: value ?? null });
+      await bridge.invoke('nowplaying_control', { action, value: value ?? null, prefer: prefer() });
     } catch (e) {
       actionError(e);
       await refreshNow();
@@ -175,7 +187,7 @@ export const music = {
     const ms = Math.max(0, Math.min(positionMs, snap.durationMs || positionMs));
     update({ snap: { ...snap, positionMs: ms }, fetchedAt: Date.now() });
     try {
-      await bridge.invoke('nowplaying_control', { action: 'seek', value: ms });
+      await bridge.invoke('nowplaying_control', { action: 'seek', value: ms, prefer: prefer() });
     } catch (e) {
       actionError(e);
     }
@@ -187,7 +199,7 @@ export const music = {
     if (!snap) return;
     update({ snap: { ...snap, shuffle: !snap.shuffle } });
     try {
-      await bridge.invoke('nowplaying_control', { action: 'shuffle', value: !snap.shuffle });
+      await bridge.invoke('nowplaying_control', { action: 'shuffle', value: !snap.shuffle, prefer: prefer() });
     } catch (e) {
       actionError(e, { snap });
     }
@@ -200,7 +212,7 @@ export const music = {
     const next = snap.repeat === 'off' ? 'list' : snap.repeat === 'list' ? 'track' : 'off';
     update({ snap: { ...snap, repeat: next as RepeatMode } });
     try {
-      await bridge.invoke('nowplaying_control', { action: 'repeat', value: next });
+      await bridge.invoke('nowplaying_control', { action: 'repeat', value: next, prefer: prefer() });
     } catch (e) {
       actionError(e, { snap });
     }
@@ -209,7 +221,7 @@ export const music = {
 
   async refreshVolume() {
     try {
-      const level = await bridge.invoke<number | null>('nowplaying_volume');
+      const level = await bridge.invoke<number | null>('nowplaying_volume', { prefer: prefer() });
       update({ volume: typeof level === 'number' ? level : null });
     } catch {
       /* volume opsional: jangan ganggu pemutaran */
@@ -223,7 +235,7 @@ export const music = {
     window.clearTimeout(volumeTimer);
     volumeTimer = window.setTimeout(() => {
       bridge
-        .invoke<number>('nowplaying_set_volume', { level: pendingVolume })
+        .invoke<number>('nowplaying_set_volume', { level: pendingVolume, prefer: prefer() })
         .then((applied) => update({ volume: applied }))
         .catch((e) => actionError(e));
     }, 90);
@@ -233,8 +245,21 @@ export const music = {
     return bridge.invoke('nowplaying_open_uri', { uri }).catch((e) => actionError(e));
   },
 
+  /** Pilih Spotify atau YouTube Music; tersimpan lokal dan langsung dipakai polling berikutnya. */
+  setSource(source: MusicSource) {
+    if (source === state.source) return;
+    ls.set(SOURCE_KEY, source);
+    artKey = '';
+    update({ source, snap: null, art: '', volume: null, error: null });
+    void refreshNow().then(() => music.refreshVolume());
+  },
+
+  openHome() {
+    return music.openUri(homeUri(state.source));
+  },
+
   addPlaylist(name: string, link: string): boolean {
-    const uri = parseSpotifyLink(link);
+    const uri = parseLink(link, state.source);
     if (!uri) return false;
     if (state.playlists.some((p) => p.uri === uri)) return true;
     const entry: PlaylistShortcut = { id: uri, name: name.trim() || 'Playlist', uri };

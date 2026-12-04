@@ -30,10 +30,10 @@ macro_rules! finish {
         match $op {
             Ok(op) => match op.await {
                 Ok(true) => Ok(()),
-                Ok(false) => Err("Spotify tidak mengeksekusi perintah itu saat ini".to_string()),
+                Ok(false) => Err("Pemutar tidak mengeksekusi perintah itu saat ini".to_string()),
                 Err(e) => Err(format!("Perintah gagal: {e}")),
             },
-            Err(e) => Err(format!("Spotify menolak perintah: {e}")),
+            Err(e) => Err(format!("Pemutar menolak perintah: {e}")),
         }
     }};
 }
@@ -42,6 +42,39 @@ macro_rules! finish {
 const MAX_ART_BYTES: u64 = 8 * 1024 * 1024;
 /// Jumlah sampul yang disimpan di memori pekerja (masing-masing puluhan–ratusan KB).
 const ART_CACHE: usize = 12;
+
+/// Sumber yang diutamakan UI (Pengaturan → Musik). Bila tidak ada sesi dari sumber itu, sesi media
+/// lain yang sedang main tetap ditampilkan.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Prefer {
+    /// Aplikasi Spotify desktop.
+    Spotify,
+    /// Browser (YouTube Music di tab atau sebagai aplikasi web terpasang).
+    Browser,
+}
+
+impl Prefer {
+    fn parse(v: Option<&str>) -> Self {
+        match v {
+            Some("browser") => Prefer::Browser,
+            _ => Prefer::Spotify,
+        }
+    }
+
+    fn matches(self, aumid: &str) -> bool {
+        match self {
+            Prefer::Spotify => aumid.contains("spotify"),
+            Prefer::Browser => browser_exe(aumid).is_some() || aumid.contains("youtube"),
+        }
+    }
+}
+
+/// Nama proses (awalan, huruf kecil) dari browser pemilik AUMID; `None` bila bukan browser.
+const BROWSERS: [&str; 6] = ["msedge", "chrome", "firefox", "brave", "opera", "vivaldi"];
+
+fn browser_exe(aumid: &str) -> Option<&'static str> {
+    BROWSERS.iter().copied().find(|b| aumid.contains(b))
+}
 
 // ---------------------------------------------------------------- DTO
 
@@ -79,18 +112,22 @@ pub struct Snapshot {
 enum Cmd {
     State {
         known_art: Option<String>,
+        prefer: Prefer,
         reply: oneshot::Sender<Result<Snapshot, String>>,
     },
     Control {
         action: String,
         value: Option<serde_json::Value>,
+        prefer: Prefer,
         reply: oneshot::Sender<Result<(), String>>,
     },
     Volume {
+        prefer: Prefer,
         reply: oneshot::Sender<Result<Option<f32>, String>>,
     },
     SetVolume {
         level: f32,
+        prefer: Prefer,
         reply: oneshot::Sender<Result<f32, String>>,
     },
 }
@@ -123,17 +160,19 @@ async fn worker(mut rx: mpsc::UnboundedReceiver<Cmd>) {
     let mut art = ArtCache::default();
     while let Some(cmd) = rx.recv().await {
         match cmd {
-            Cmd::State { known_art, reply } => {
-                let _ = reply.send(collect(&mut manager, &mut art, known_art).await);
+            Cmd::State { known_art, prefer, reply } => {
+                let _ = reply.send(collect(&mut manager, &mut art, known_art, prefer).await);
             }
-            Cmd::Control { action, value, reply } => {
-                let _ = reply.send(control(manager.as_ref(), &action, value).await);
+            Cmd::Control { action, value, prefer, reply } => {
+                let _ = reply.send(control(manager.as_ref(), &action, value, prefer).await);
             }
-            Cmd::Volume { reply } => {
-                let _ = reply.send(Ok(volume_get()));
+            Cmd::Volume { prefer, reply } => {
+                let targets = volume_targets(manager.as_ref(), prefer);
+                let _ = reply.send(Ok(volume_get(&targets)));
             }
-            Cmd::SetVolume { level, reply } => {
-                let _ = reply.send(volume_set(level));
+            Cmd::SetVolume { level, prefer, reply } => {
+                let targets = volume_targets(manager.as_ref(), prefer);
+                let _ = reply.send(volume_set(level, &targets, prefer));
             }
         }
     }
@@ -161,14 +200,17 @@ fn is_playing(s: &GlobalSystemMediaTransportControlsSession) -> bool {
         .unwrap_or(false)
 }
 
-/// Pilih sesi Spotify yang sedang main lebih dulu; kalau tidak ada, sesi media lain.
-fn pick(m: &GlobalSystemMediaTransportControlsSessionManager) -> Option<GlobalSystemMediaTransportControlsSession> {
+/// Pilih sesi sumber pilihan yang sedang main lebih dulu; kalau tidak ada, sesi media lain.
+fn pick(
+    m: &GlobalSystemMediaTransportControlsSessionManager,
+    prefer: Prefer,
+) -> Option<GlobalSystemMediaTransportControlsSession> {
     let Ok(list) = m.GetSessions() else {
         return m.GetCurrentSession().ok();
     };
     let count = list.Size().unwrap_or(0);
-    let mut spotify_playing = None;
-    let mut spotify_any = None;
+    let mut preferred_playing = None;
+    let mut preferred_any = None;
     let mut playing_any = None;
     for i in 0..count {
         let Ok(s) = list.GetAt(i) else { continue };
@@ -177,20 +219,20 @@ fn pick(m: &GlobalSystemMediaTransportControlsSessionManager) -> Option<GlobalSy
             .map(|h| h.to_string().to_lowercase())
             .unwrap_or_default();
         let playing = is_playing(&s);
-        if aumid.contains("spotify") {
-            if playing && spotify_playing.is_none() {
-                spotify_playing = Some(s.clone());
+        if prefer.matches(&aumid) {
+            if playing && preferred_playing.is_none() {
+                preferred_playing = Some(s.clone());
             }
-            if spotify_any.is_none() {
-                spotify_any = Some(s.clone());
+            if preferred_any.is_none() {
+                preferred_any = Some(s.clone());
             }
         }
         if playing && playing_any.is_none() {
             playing_any = Some(s);
         }
     }
-    spotify_playing
-        .or(spotify_any)
+    preferred_playing
+        .or(preferred_any)
         .or(playing_any)
         .or_else(|| m.GetCurrentSession().ok())
 }
@@ -199,11 +241,12 @@ async fn collect(
     slot: &mut Option<GlobalSystemMediaTransportControlsSessionManager>,
     art: &mut ArtCache,
     known_art: Option<String>,
+    prefer: Prefer,
 ) -> Result<Snapshot, String> {
     let Ok(m) = manager(slot).await else {
         return Ok(Snapshot::default());
     };
-    let Some(session) = pick(&m) else {
+    let Some(session) = pick(&m, prefer) else {
         return Ok(Snapshot::default());
     };
 
@@ -370,12 +413,17 @@ async fn control(
     manager: Option<&GlobalSystemMediaTransportControlsSessionManager>,
     action: &str,
     value: Option<serde_json::Value>,
+    prefer: Prefer,
 ) -> Result<(), String> {
     let Some(m) = manager else {
         return Err("Pemantau media belum siap".into());
     };
-    let Some(s) = pick(m) else {
-        return Err("Tidak ada sesi media yang aktif. Buka Spotify dulu.".into());
+    let Some(s) = pick(m, prefer) else {
+        return Err(match prefer {
+            Prefer::Spotify => "Tidak ada sesi media yang aktif. Buka Spotify dulu.",
+            Prefer::Browser => "Tidak ada sesi media yang aktif. Buka YouTube Music di browser dulu.",
+        }
+        .into());
     };
     let op = match action {
         "play" => s.TryPlayAsync(),
@@ -415,54 +463,103 @@ async fn control(
 
 // ---------------------------------------------------------------- Volume (Core Audio)
 
-// Hanya volume sesi audio Spotify; volume sistem tidak pernah disentuh diam-diam.
-// Sesi belum ada (Spotify belum mengeluarkan suara) = None / error, UI menyembunyikan slider.
-fn volume_get() -> Option<f32> {
-    unsafe { session_volume(|v| v.GetMasterVolume()).map(|v| v.clamp(0.0, 1.0)) }
+// Hanya volume sesi audio pemutar pilihan (Spotify, atau browser yang memutar YouTube Music);
+// volume sistem tidak pernah disentuh diam-diam. Sesi belum ada = None / error, UI menonaktifkan slider.
+
+/// Awalan nama proses yang volumenya diatur. Untuk browser: browser pemilik sesi yang sedang
+/// ditampilkan bila bisa dikenali, selain itu semua browser yang dikenal.
+fn volume_targets(
+    manager: Option<&GlobalSystemMediaTransportControlsSessionManager>,
+    prefer: Prefer,
+) -> Vec<&'static str> {
+    match prefer {
+        Prefer::Spotify => vec!["spotify"],
+        Prefer::Browser => {
+            let aumid = manager
+                .and_then(|m| pick(m, prefer))
+                .and_then(|s| s.SourceAppUserModelId().ok())
+                .map(|h| h.to_string().to_lowercase())
+                .unwrap_or_default();
+            match browser_exe(&aumid) {
+                Some(b) => vec![b],
+                None => BROWSERS.to_vec(),
+            }
+        }
+    }
 }
 
-fn volume_set(level: f32) -> Result<f32, String> {
-    let level = level.clamp(0.0, 1.0);
+fn volume_get(targets: &[&str]) -> Option<f32> {
     unsafe {
-        session_volume(|v| v.SetMasterVolume(level, std::ptr::null()))
-            .ok_or("Sesi audio Spotify tidak ditemukan; putar lagu dulu")?;
-        Ok(level)
+        let mut level = None;
+        for_each_session(targets, |v| {
+            if level.is_none() {
+                level = v.GetMasterVolume().ok();
+            }
+        });
+        level.map(|v| v.clamp(0.0, 1.0))
     }
 }
 
-unsafe fn session_volume<T>(
-    f: impl FnOnce(&ISimpleAudioVolume) -> windows::core::Result<T>,
-) -> Option<T> {
-    let pids = spotify_pids();
-    if pids.is_empty() {
-        return None;
+fn volume_set(level: f32, targets: &[&str], prefer: Prefer) -> Result<f32, String> {
+    let level = level.clamp(0.0, 1.0);
+    let mut applied = 0;
+    unsafe {
+        // Browser bisa punya beberapa sesi audio (tab/proses); samakan semuanya.
+        for_each_session(targets, |v| {
+            if v.SetMasterVolume(level, std::ptr::null()).is_ok() {
+                applied += 1;
+            }
+        });
     }
-    let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
-    let device = enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()?;
-    let mgr: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None).ok()?;
-    let sessions = mgr.GetSessionEnumerator().ok()?;
-    let count = sessions.GetCount().ok()?;
-    for i in 0..count as i32 {
+    if applied == 0 {
+        return Err(match prefer {
+            Prefer::Spotify => "Sesi audio Spotify tidak ditemukan; putar lagu dulu",
+            Prefer::Browser => "Sesi audio browser tidak ditemukan; putar lagu di YouTube Music dulu",
+        }
+        .into());
+    }
+    Ok(level)
+}
+
+unsafe fn for_each_session(targets: &[&str], mut f: impl FnMut(&ISimpleAudioVolume)) {
+    let pids = process_pids(targets);
+    if pids.is_empty() {
+        return;
+    }
+    let enumerator: IMMDeviceEnumerator = match CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) {
+        Ok(e) => e,
+        Err(_) => return,
+    };
+    let Ok(device) = enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) else { return };
+    let mgr: IAudioSessionManager2 = match device.Activate(CLSCTX_ALL, None) {
+        Ok(m) => m,
+        Err(_) => return,
+    };
+    let Ok(sessions) = mgr.GetSessionEnumerator() else { return };
+    let count = sessions.GetCount().unwrap_or(0);
+    for i in 0..count {
         let Ok(control) = sessions.GetSession(i) else { continue };
         let Ok(control2) = control.cast::<IAudioSessionControl2>() else { continue };
-        // Spotify multi-proses: sesi audio biasanya milik proses anak, bukan proses utama.
+        // Spotify & browser multi-proses: sesi audio biasanya milik proses anak, bukan proses utama.
         if !control2.GetProcessId().is_ok_and(|p| pids.contains(&p)) {
             continue;
         }
         let Ok(vol) = control.cast::<ISimpleAudioVolume>() else { continue };
-        return f(&vol).ok();
+        f(&vol);
     }
-    None
 }
 
-fn spotify_pids() -> HashSet<u32> {
+fn process_pids(targets: &[&str]) -> HashSet<u32> {
     let Ok(mut sys) = sysinfo::System::new() else {
         return HashSet::new();
     };
     sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
     sys.processes()
         .iter()
-        .filter(|(_, p)| p.name().to_string_lossy().to_lowercase().starts_with("spotify"))
+        .filter(|(_, p)| {
+            let name = p.name().to_string_lossy().to_lowercase();
+            targets.iter().any(|t| name.starts_with(t))
+        })
         .map(|(pid, _)| pid.as_u32())
         .collect()
 }
@@ -481,8 +578,13 @@ async fn send<T>(
 }
 
 #[tauri::command]
-pub async fn nowplaying_state(app: AppHandle, known_art: Option<String>) -> Result<Snapshot, String> {
-    send(&app, |reply| Cmd::State { known_art, reply }).await
+pub async fn nowplaying_state(
+    app: AppHandle,
+    known_art: Option<String>,
+    prefer: Option<String>,
+) -> Result<Snapshot, String> {
+    let prefer = Prefer::parse(prefer.as_deref());
+    send(&app, |reply| Cmd::State { known_art, prefer, reply }).await
 }
 
 #[tauri::command]
@@ -490,18 +592,26 @@ pub async fn nowplaying_control(
     app: AppHandle,
     action: String,
     value: Option<serde_json::Value>,
+    prefer: Option<String>,
 ) -> Result<(), String> {
-    send(&app, |reply| Cmd::Control { action, value, reply }).await
+    let prefer = Prefer::parse(prefer.as_deref());
+    send(&app, |reply| Cmd::Control { action, value, prefer, reply }).await
 }
 
 #[tauri::command]
-pub async fn nowplaying_volume(app: AppHandle) -> Result<Option<f32>, String> {
-    send(&app, |reply| Cmd::Volume { reply }).await
+pub async fn nowplaying_volume(app: AppHandle, prefer: Option<String>) -> Result<Option<f32>, String> {
+    let prefer = Prefer::parse(prefer.as_deref());
+    send(&app, |reply| Cmd::Volume { prefer, reply }).await
 }
 
 #[tauri::command]
-pub async fn nowplaying_set_volume(app: AppHandle, level: f32) -> Result<f32, String> {
-    send(&app, |reply| Cmd::SetVolume { level, reply }).await
+pub async fn nowplaying_set_volume(
+    app: AppHandle,
+    level: f32,
+    prefer: Option<String>,
+) -> Result<f32, String> {
+    let prefer = Prefer::parse(prefer.as_deref());
+    send(&app, |reply| Cmd::SetVolume { level, prefer, reply }).await
 }
 
 #[tauri::command]
@@ -517,8 +627,13 @@ pub fn nowplaying_open_uri(uri: String) -> Result<(), String> {
         || uri.starts_with("spotify:search:")
         || uri.starts_with("spotify:collection")
         || uri.starts_with("https://open.spotify.com/");
-    if !allowed {
-        return Err("Tautan itu bukan tautan Spotify yang dikenal".into());
+    // YouTube Music dibuka di browser bawaan. Hanya https ke host itu, tanpa spasi/kutip agar
+    // tidak bisa diselundupkan argumen lain ke shell pembuka.
+    let ytmusic = uri.starts_with("https://music.youtube.com/")
+        && !uri.chars().any(|c| c.is_whitespace() || c == '"' || c == '\'' || c == '^' || c == '`');
+    if !allowed && !ytmusic {
+        return Err("Tautan itu bukan tautan Spotify atau YouTube Music yang dikenal".into());
     }
-    open::that_detached(uri).map_err(|e| format!("Gagal membuka Spotify: {e}"))
+    let who = if ytmusic { "YouTube Music" } else { "Spotify" };
+    open::that_detached(uri).map_err(|e| format!("Gagal membuka {who}: {e}"))
 }

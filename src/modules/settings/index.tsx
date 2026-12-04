@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { bridge } from '../../core/bridge';
+import { music, useNowPlaying } from '../../core/nowplaying';
+import type { MusicSource } from '../music/logic';
 import { THEMES, applyTheme } from '../../themes/theme';
 import { AiSection } from './AiSection';
 import './styles.css';
 
 export default function SettingsModule() {
+  const musicSource = useNowPlaying().source;
   const [theme, setTheme] = useState(document.documentElement.dataset.theme ?? 'default');
   const [lock, setLock] = useState(false);
   const [sleepMin, setSleepMin] = useState(5);
@@ -115,6 +118,22 @@ export default function SettingsModule() {
           </select>
         </label>
         <div class="set__note muted">Pengaturan ini berlaku saat widget ciut. Saat lagu diputar, island tetap menampilkan jam + lagu.</div>
+      </section>
+
+      <section>
+        <h4>Musik</h4>
+        <label class="set__row">
+          <span class="grow">Sumber musik</span>
+          <select class="field" style={{ width: 'auto' }} value={musicSource} onChange={(e) => music.setSource((e.target as HTMLSelectElement).value as MusicSource)}>
+            <option value="spotify">Spotify (aplikasi desktop)</option>
+            <option value="ytmusic">YouTube Music (browser, gratis)</option>
+          </select>
+        </label>
+        <div class="set__note muted">
+          {musicSource === 'ytmusic'
+            ? 'YouTube Music diputar di browser bawaan Anda, gratis dengan iklan dan tanpa Premium. Biarkan tabnya terbuka; play/jeda, lompat lagu, seek, dan volume dikontrol dari modul Musik.'
+            : 'Spotify dibaca dari aplikasi desktop lewat sesi media Windows. Akun Free cukup.'}
+        </div>
       </section>
 
       <section>
