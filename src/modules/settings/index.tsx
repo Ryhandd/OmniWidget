@@ -106,12 +106,14 @@ export default function SettingsModule() {
       <section>
         <h4>Musik</h4>
         <div class="seg" role="radiogroup" aria-label="Sumber musik">
-          {([['spotify', 'Spotify'], ['ytmusic', 'YouTube Music']] as Array<[MusicSource, string]>).map(([id, name]) => (
+          {([['spotify', 'Spotify'], ['ytmusic', 'YouTube Music'], ['online', 'Online di widget']] as Array<[MusicSource, string]>).map(([id, name]) => (
             <button key={id} type="button" role="radio" aria-checked={musicSource === id} aria-pressed={musicSource === id} onClick={() => music.setSource(id)}>{name}</button>
           ))}
         </div>
         <div class="set__note muted">
-          {musicSource === 'ytmusic'
+          {musicSource === 'online'
+            ? 'Musik diputar langsung di widget tanpa aplikasi atau tab lain: lagu penuh dari Audius dan ribuan radio internet (termasuk radio Indonesia). Gratis, tanpa akun.'
+            : musicSource === 'ytmusic'
             ? 'YouTube Music diputar di browser bawaan Anda, gratis dengan iklan dan tanpa Premium. Biarkan tabnya terbuka; play/jeda, lompat lagu, seek, dan volume dikontrol dari modul Musik.'
             : 'Spotify dibaca dari aplikasi desktop lewat sesi media Windows. Akun Free cukup.'}
         </div>

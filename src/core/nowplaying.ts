@@ -2,6 +2,7 @@
 // Polling berjalan di App (bukan di modul) supaya pill tetap hidup saat panel ciut.
 import { useEffect, useState } from 'preact/hooks';
 import { bridge } from './bridge';
+import { online } from './online';
 import {
   homeUri,
   parseHistory,
@@ -93,11 +94,22 @@ function prefer() {
   return state.source === 'ytmusic' ? 'browser' : 'spotify';
 }
 
+/** Sumber 'online' = pemutar di dalam widget (Audius/radio), tanpa sesi media Windows. */
+const isOnline = () => state.source === 'online';
+
+// Event <audio> (play/jeda/selesai/galat) langsung menyegarkan UI, tanpa menunggu polling berikutnya.
+online.bind(
+  () => { if (started && isOnline()) void poll(); },
+  (msg) => actionError(msg),
+);
+
 async function poll() {
   if (inflight) return;
   inflight = true;
   try {
-    const snap = await bridge.invoke<Snapshot>('nowplaying_state', { knownArt: artKey || null, prefer: prefer() });
+    const snap = isOnline()
+      ? online.snapshot()
+      : await bridge.invoke<Snapshot>('nowplaying_state', { knownArt: artKey || null, prefer: prefer() });
     let art = state.art;
     if (snap.art) {
       art = snap.art;
@@ -172,7 +184,8 @@ export const music = {
       if (next !== snap) update({ snap: next, fetchedAt: Date.now() });
     }
     try {
-      await bridge.invoke('nowplaying_control', { action, value: value ?? null, prefer: prefer() });
+      if (isOnline()) await online.control(action);
+      else await bridge.invoke('nowplaying_control', { action, value: value ?? null, prefer: prefer() });
     } catch (e) {
       actionError(e);
       await refreshNow();
@@ -187,7 +200,8 @@ export const music = {
     const ms = Math.max(0, Math.min(positionMs, snap.durationMs || positionMs));
     update({ snap: { ...snap, positionMs: ms }, fetchedAt: Date.now() });
     try {
-      await bridge.invoke('nowplaying_control', { action: 'seek', value: ms, prefer: prefer() });
+      if (isOnline()) online.seek(ms);
+      else await bridge.invoke('nowplaying_control', { action: 'seek', value: ms, prefer: prefer() });
     } catch (e) {
       actionError(e);
     }
@@ -199,7 +213,8 @@ export const music = {
     if (!snap) return;
     update({ snap: { ...snap, shuffle: !snap.shuffle } });
     try {
-      await bridge.invoke('nowplaying_control', { action: 'shuffle', value: !snap.shuffle, prefer: prefer() });
+      if (isOnline()) online.setShuffle(!snap.shuffle);
+      else await bridge.invoke('nowplaying_control', { action: 'shuffle', value: !snap.shuffle, prefer: prefer() });
     } catch (e) {
       actionError(e, { snap });
     }
@@ -212,7 +227,8 @@ export const music = {
     const next = snap.repeat === 'off' ? 'list' : snap.repeat === 'list' ? 'track' : 'off';
     update({ snap: { ...snap, repeat: next as RepeatMode } });
     try {
-      await bridge.invoke('nowplaying_control', { action: 'repeat', value: next, prefer: prefer() });
+      if (isOnline()) online.setRepeat(next as RepeatMode);
+      else await bridge.invoke('nowplaying_control', { action: 'repeat', value: next, prefer: prefer() });
     } catch (e) {
       actionError(e, { snap });
     }
@@ -220,6 +236,10 @@ export const music = {
   },
 
   async refreshVolume() {
+    if (isOnline()) {
+      update({ volume: online.volume() });
+      return;
+    }
     try {
       const level = await bridge.invoke<number | null>('nowplaying_volume', { prefer: prefer() });
       update({ volume: typeof level === 'number' ? level : null });
@@ -230,6 +250,10 @@ export const music = {
 
   setVolume(level: number) {
     const v = Math.max(0, Math.min(1, level));
+    if (isOnline()) {
+      update({ volume: online.setVolume(v) });
+      return;
+    }
     pendingVolume = v;
     update({ volume: v });
     window.clearTimeout(volumeTimer);
@@ -245,9 +269,16 @@ export const music = {
     return bridge.invoke('nowplaying_open_uri', { uri }).catch((e) => actionError(e));
   },
 
-  /** Pilih Spotify atau YouTube Music; tersimpan lokal dan langsung dipakai polling berikutnya. */
+  /** Putar daftar dari pemutar online (Audius/radio) di dalam widget. */
+  playOnline(items: Parameters<typeof online.playList>[0], i: number) {
+    online.playList(items, i);
+    void refreshNow().then(() => music.refreshVolume());
+  },
+
+  /** Pilih Spotify, YouTube Music, atau pemutar online; tersimpan lokal dan langsung dipakai polling berikutnya. */
   setSource(source: MusicSource) {
     if (source === state.source) return;
+    if (state.source === 'online') online.stop();
     ls.set(SOURCE_KEY, source);
     artKey = '';
     update({ source, snap: null, art: '', volume: null, error: null });
@@ -255,6 +286,7 @@ export const music = {
   },
 
   openHome() {
+    if (isOnline()) return Promise.resolve();
     return music.openUri(homeUri(state.source));
   },
 

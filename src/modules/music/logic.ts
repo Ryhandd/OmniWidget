@@ -35,17 +35,20 @@ export type PlaylistShortcut = { id: string; name: string; uri: string };
  * Sumber musik pilihan pengguna. Keduanya gratis:
  * - `spotify`: aplikasi Spotify desktop (akun Free cukup).
  * - `ytmusic`: YouTube Music di browser (gratis dengan iklan, tanpa Premium, tanpa login wajib).
- * Kontrol tetap lewat sesi media Windows (SMTC), jadi tidak ada API key atau scraping.
+ * - `online`: diputar langsung di widget tanpa aplikasi/tab lain: lagu Audius (gratis & legal)
+ *   dan radio internet (direktori Radio Browser).
+ * Spotify & YouTube Music dikontrol lewat sesi media Windows (SMTC): tanpa API key atau scraping.
  */
-export type MusicSource = 'spotify' | 'ytmusic';
+export type MusicSource = 'spotify' | 'ytmusic' | 'online';
 
 export const MUSIC_SOURCES: Record<MusicSource, { name: string; where: string }> = {
   spotify: { name: 'Spotify', where: 'aplikasi Spotify' },
   ytmusic: { name: 'YouTube Music', where: 'browser' },
+  online: { name: 'Online di widget', where: 'widget' },
 };
 
 export function parseSource(raw: string | null): MusicSource {
-  return raw === 'ytmusic' ? 'ytmusic' : 'spotify';
+  return raw === 'ytmusic' || raw === 'online' ? raw : 'spotify';
 }
 
 export const HISTORY_MAX = 40;
@@ -148,6 +151,7 @@ export function parseYtMusicLink(raw: string): string | null {
 }
 
 export function parseLink(raw: string, source: MusicSource): string | null {
+  if (source === 'online') return null;
   return source === 'ytmusic' ? parseYtMusicLink(raw) : parseSpotifyLink(raw);
 }
 
@@ -206,6 +210,8 @@ export function historyKey(t: TrackInfo): string {
 /** Nama aplikasi pemilik sesi media dari AUMID Windows. */
 export function appLabel(aumid: string): string {
   const a = aumid.toLowerCase();
+  if (a === 'online:track') return 'Audius';
+  if (a === 'online:radio') return 'Radio';
   if (a.includes('spotify')) return 'Spotify';
   if (a.includes('youtube')) return 'YouTube Music';
   if (a.includes('chrome')) return 'Google Chrome';

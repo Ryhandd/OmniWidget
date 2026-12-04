@@ -669,6 +669,70 @@ const test = (name, fn) => { fn(); passed++; console.log('  ok  ' + name); };
     assert.equal(M.parseSource('apa'), 'spotify');
   });
 
+  test('musik online: parser Audius membuang lagu terkunci & data rusak', async () => {
+    const O = await load('src/modules/music/online.ts');
+    const items = O.parseAudius({ data: [
+      { id: 'mRqz49r', title: 'Drunken Banana', duration: 298, genre: 'Electronic', user: { name: 'Fer' }, artwork: { '480x480': 'https://x.io/a.jpg' } },
+      { id: 'Gated1', title: 'Premium', duration: 100, user: { name: 'A' }, stream_conditions: { usdc_purchase: {} } },
+      { id: 'bad id', title: 'Aneh', user: {} },
+      { id: 'NoTitle' },
+      null,
+      { id: 'Http1', title: 'Http art', duration: 10, user: { handle: 'h' }, artwork: { '480x480': 'http://x.io/a.jpg' } },
+    ] });
+    assert.deepEqual(items.map((x) => x.id), ['mRqz49r', 'Http1']);
+    assert.equal(items[0].durationMs, 298_000);
+    assert.equal(items[0].streamUrl, 'https://api.audius.co/v1/tracks/mRqz49r/stream?app_name=OmniWidget');
+    assert.equal(items[0].art, 'https://x.io/a.jpg');
+    assert.equal(items[1].art, '', 'sampul http ditolak (CSP hanya https)');
+    assert.equal(items[1].artist, 'h');
+    assert.deepEqual(O.parseAudius({}), []);
+    assert.deepEqual(O.parseAudius('x'), []);
+    assert.match(O.audiusSearchUrl('dewa 19'), /query=dewa%2019/);
+  });
+
+  test('musik online: parser radio membuang HLS, URL aneh, dan duplikat', async () => {
+    const O = await load('src/modules/music/online.ts');
+    const base = { stationuuid: '9617a958-0601-11e8-ae97-52543be04c81', name: 'Prambors', url_resolved: 'https://s.io/live.mp3', favicon: 'https://s.io/f.png', tags: 'pop,top 40,jakarta', countrycode: 'ID', state: 'Jakarta', bitrate: 128, lastcheckok: 1 };
+    const items = O.parseRadio([
+      base,
+      { ...base },
+      { ...base, stationuuid: 'u2', name: 'HLS', url_resolved: 'https://s.io/a.m3u8' },
+      { ...base, stationuuid: 'u3', name: 'Mati', lastcheckok: 0 },
+      { ...base, stationuuid: 'u4', name: 'Bukan URL', url_resolved: 'javascript:1', url: '' },
+      { ...base, stationuuid: 'u5', name: 'Http', url_resolved: 'http://s.io/b', favicon: 'http://s.io/f.png', bitrate: 0 },
+    ]);
+    assert.deepEqual(items.map((x) => x.title), ['Prambors', 'Http']);
+    assert.equal(items[0].artist, 'Jakarta, ID');
+    assert.equal(items[0].note, 'pop, top 40 · 128 kbps');
+    assert.equal(items[1].art, '');
+    assert.equal(items[1].note, 'pop, top 40');
+    assert.deepEqual(O.parseRadio({}), []);
+    const path = O.radioSearchPath({ name: ' gen fm ', countryCode: 'id' });
+    assert.match(path, /name=gen\+fm/);
+    assert.match(path, /countrycode=ID/);
+    assert.match(path, /hidebroken=true/);
+    assert.doesNotMatch(O.radioSearchPath({}), /name=|countrycode=/);
+  });
+
+  test('musik online: antrean maju/mundur, ulangi, dan acak', async () => {
+    const O = await load('src/modules/music/online.ts');
+    const o = (x) => ({ dir: 1, shuffle: false, repeat: 'off', auto: false, ...x });
+    assert.equal(O.nextIndex(3, 0, o({})), 1);
+    assert.equal(O.nextIndex(3, 2, o({})), 0, 'tombol next di akhir memutar balik');
+    assert.equal(O.nextIndex(3, 2, o({ auto: true })), null, 'selesai sendiri di akhir: berhenti');
+    assert.equal(O.nextIndex(3, 2, o({ auto: true, repeat: 'list' })), 0);
+    assert.equal(O.nextIndex(3, 1, o({ auto: true, repeat: 'track' })), 1);
+    assert.equal(O.nextIndex(3, 0, o({ dir: -1 })), 2);
+    assert.equal(O.nextIndex(0, 0, o({})), null);
+    for (const rand of [0, 0.5, 0.999]) {
+      const n = O.nextIndex(4, 1, o({ shuffle: true, rand }));
+      assert.ok(n !== 1 && n >= 0 && n < 4, 'acak tidak mengulang lagu yang sama');
+    }
+    assert.equal(M.parseSource('online'), 'online');
+    assert.equal(M.appLabel('online:radio'), 'Radio');
+    assert.equal(M.parseLink('https://youtu.be/dQw4w9WgXcQ', 'online'), null);
+  });
+
   test('musik: riwayat dedup, filter iklan, dan batas', () => {
     const a = { title: 'Lagu A', artist: 'X', album: 'Al', app: 'a' };
     const b = { title: 'Lagu B', artist: 'Y', album: 'Al', app: 'a' };

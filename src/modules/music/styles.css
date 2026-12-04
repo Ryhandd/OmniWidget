@@ -213,3 +213,27 @@
   .mus__led.is-on, .mus__emptyico { animation: none; }
   .mus__range::-webkit-slider-thumb { transition: none; }
 }
+
+/* ---------- Pemutar online (Audius + radio) ---------- */
+.mus__online { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.mus__chips { display: flex; gap: 6px; }
+.mus__chip {
+  padding: 3px 10px; font-size: 11px; font-weight: 600; color: var(--text-dim);
+  background: transparent; border: var(--border-w) solid var(--border-c); border-radius: 99px;
+  transition: background var(--motion), color var(--motion), border-color var(--motion);
+}
+.mus__chip:hover { color: var(--text); background: var(--surface-2); }
+.mus__chip[aria-checked='true'] { color: var(--accent); background: var(--accent-soft); border-color: transparent; }
+.mus__thumb {
+  flex: none; width: 34px; height: 34px; overflow: hidden; display: grid; place-items: center;
+  background: var(--surface-2); color: var(--text-dim); border-radius: calc(var(--radius) / 2.5);
+}
+.mus__thumb img { width: 100%; height: 100%; object-fit: cover; }
+.mus__thumb svg.mico { width: 16px; height: 16px; }
+.mus__row[data-current] .mus__thumb { box-shadow: 0 0 0 var(--border-w) var(--accent); }
+.mus__live {
+  padding: 1px 5px; font-size: 9px; font-weight: 700; letter-spacing: 0.06em;
+  color: var(--accent-2); border: 1px solid currentColor; border-radius: 4px;
+}
+.mus__skel { display: flex; flex-direction: column; gap: 5px; padding: 8px 6px; }
+.mus__online input[type='search']::-webkit-search-cancel-button { filter: grayscale(1); opacity: 0.6; }

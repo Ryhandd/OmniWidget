@@ -41,3 +41,6 @@ export const ExternalIcon = (_: P) =>
   svg(<><path d="M14 4h6v6" /><path d="M20 4l-8 8" /><path d="M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5" /></>);
 export const NoteIcon = (_: P) =>
   svg(<><path d="M9 18V6l10-2v12" /><circle cx="6.5" cy="18" r="2.5" /><circle cx="16.5" cy="16" r="2.5" /></>);
+export const SearchIcon = (_: P) => svg(<><circle cx="11" cy="11" r="6.5" /><path d="M16 16l4 4" /></>);
+export const RadioIcon = (_: P) =>
+  svg(<><rect x="3" y="8" width="18" height="12" rx="2" /><path d="M7 8l9-4" /><circle cx="15.5" cy="14" r="2.5" /><path d="M6.5 12.5h3M6.5 15.5h3" /></>);

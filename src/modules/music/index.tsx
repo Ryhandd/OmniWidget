@@ -27,6 +27,7 @@ import {
   TrashIcon,
   VolumeIcon,
 } from './icons';
+import { OnlineBrowser } from './OnlineBrowser';
 import './styles.css';
 
 type Tab = 'history' | 'playlists';
@@ -40,6 +41,20 @@ export default function MusicModule() {
   const plCount = s.playlists.filter((p) => sourceOfUri(p.uri) === s.source).length;
   useVolumeOnce(!!snap?.available);
   useMusicTick(!!snap?.playing);
+
+  if (s.source === 'online' && (!snap?.available || !snap.title)) {
+    return (
+      <div class="mus">
+        {s.error && (
+          <button type="button" class="mus__notice" onClick={() => music.dismissError()}>
+            {s.error}
+            <span aria-hidden="true">×</span>
+          </button>
+        )}
+        <OnlineBrowser />
+      </div>
+    );
+  }
 
   if (!snap?.available || !snap.title) {
     return (
@@ -197,6 +212,7 @@ export default function MusicModule() {
         <span class="mus__volpct">{vol === null ? '—' : `${Math.round(vol * 100)}%`}</span>
       </div>
 
+      {s.source === 'online' ? <OnlineBrowser /> : <>
       <div class="mus__tabs" role="tablist" aria-label="Daftar musik">
         <button
           type="button"
@@ -231,6 +247,7 @@ export default function MusicModule() {
       ) : (
         <Playlists />
       )}
+      </>}
     </div>
   );
 }

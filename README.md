@@ -34,7 +34,7 @@ Satu pulau kecil di atas layar yang menyimpan alat-alat harian Anda: to-do, pomo
 | ◷ **Pomodoro** | Timer fokus dengan sesi istirahat pendek dan panjang yang bisa diatur, plus notifikasi saat fase berganti. |
 | ⧉ **Clipboard** | Riwayat teks dan gambar yang pernah disalin, dengan pencarian dan item yang bisa disematkan. Disimpan terenkripsi (ChaCha20‑Poly1305, kunci di Windows Credential Manager). |
 | ⇄ **Converter** | Seret dan lepas berkas untuk mengonversi gambar (PNG, JPG, WEBP, BMP, GIF, ICO), audio (MP3, WAV, FLAC, OGG, M4A), dokumen (DOCX, Markdown, HTML, TXT), serta PDF ke gambar, teks, atau DOCX. |
-| ♪ **Musik** | Menampilkan lagu yang sedang diputar beserta sampulnya dan tombol kontrol, untuk pemutar apa pun di Windows. Pilih sumbernya di **Pengaturan → Musik**: Spotify (akun Free cukup) atau YouTube Music di browser (gratis dengan iklan, tanpa Premium). |
+| ♪ **Musik** | Menampilkan lagu yang sedang diputar beserta sampulnya dan tombol kontrol, untuk pemutar apa pun di Windows. Pilih sumbernya di **Pengaturan → Musik**: Spotify (akun Free cukup), YouTube Music di browser (gratis dengan iklan, tanpa Premium), atau **Online di widget**: lagu Audius dan ribuan radio internet diputar langsung tanpa membuka aplikasi/tab lain. |
 | ☀ **Kecerahan** | Mengatur kecerahan monitor langsung dari widget, dengan preset cepat. |
 | ◉ **Eyedropper & Penggaris** | Ambil warna dari mana saja di layar (HEX, RGB, HSL, HSV, CSS) dan ukur jarak dalam piksel. |
 | ▦ **QR Code** | Buat kode QR untuk teks, tautan, atau kredensial Wi‑Fi, lalu simpan sebagai PNG atau SVG. |
@@ -77,7 +77,7 @@ Fitur AI di Anatomy Prompt bekerja dengan penyedia yang Anda pilih sendiri di **
 
 ## Privasi
 
-OmniWidget tidak mengirim data apa pun ke server pengembang. Koneksi keluar hanya terjadi untuk fitur yang Anda aktifkan sendiri, yaitu penyedia AI yang Anda konfigurasikan dan akun Spotify yang Anda hubungkan. Riwayat clipboard disimpan terenkripsi di perangkat, dan konten yang ditandai sensitif (misalnya dari pengelola kata sandi) dilewati.
+OmniWidget tidak mengirim data apa pun ke server pengembang. Koneksi keluar hanya terjadi untuk fitur yang Anda aktifkan sendiri, yaitu penyedia AI yang Anda konfigurasikan, akun Spotify yang Anda hubungkan, serta Audius dan radio-browser.info saat Anda memakai pemutar online. Riwayat clipboard disimpan terenkripsi di perangkat, dan konten yang ditandai sensitif (misalnya dari pengelola kata sandi) dilewati.
 
 ## Pemecahan Masalah
 
