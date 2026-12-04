@@ -1,5 +1,14 @@
 # Build installer Windows (.msi) di GitHub tanpa perlu install Rust/VS di laptop.
-# Cara pakai: push ke GitHub -> tab Actions -> "Build Windows" -> Run workflow -> unduh artifact "OmniWidget-windows".
+#
+# Dua cara pakai:
+#  1. Rilis: buat & push tag versi, mis.
+#        git tag v1.0.1
+#        git push origin v1.0.1
+#     -> installer dibangun dengan versi dari tag (v1.0.1 -> 1.0.1), lalu otomatis
+#        diunggah ke halaman Releases (catatan rilis dibuat otomatis dari daftar commit).
+#     Tag dengan tanda hubung (mis. v1.1.0-1) ditandai sebagai pre-release.
+#  2. Uji coba: tab Actions -> "Build Windows" -> Run workflow -> unduh artifact "OmniWidget-windows".
+#
 # Hanya MSI: bundling NSIS bergantung pada unduhan nsis_tauri_utils.dll dari GitHub yang sering 504.
 name: Build Windows
 
@@ -7,6 +16,9 @@ on:
   workflow_dispatch:
   push:
     tags: ['v*']
+
+permissions:
+  contents: write # dibutuhkan untuk membuat Release & mengunggah installer
 
 jobs:
   build:
@@ -22,8 +34,41 @@ jobs:
         with:
           workspaces: src-tauri
       - run: npm ci
-      - run: npm run build -- --bundles msi
+
+      # Versi installer mengikuti tag, jadi tidak perlu mengubah tauri.conf.json tiap rilis.
+      # MSI hanya menerima versi angka: X.Y.Z atau X.Y.Z-N (N angka, maks 65535).
+      - name: Tentukan versi dari tag
+        id: ver
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          if ! [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?$ ]]; then
+            echo "::error::Tag '$GITHUB_REF_NAME' tidak valid. Pakai format vX.Y.Z atau vX.Y.Z-N (contoh: v1.0.1)."
+            exit 1
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Build installer
+        shell: bash
+        run: |
+          if [ -n "${{ steps.ver.outputs.version }}" ]; then
+            npm run build -- --bundles msi --config "{\"version\":\"${{ steps.ver.outputs.version }}\"}"
+          else
+            npm run build -- --bundles msi
+          fi
+
       - uses: actions/upload-artifact@v4
         with:
           name: OmniWidget-windows
           path: src-tauri/target/release/bundle/msi/*.msi
+
+      - name: Unggah ke GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: OmniWidget ${{ github.ref_name }}
+          files: src-tauri/target/release/bundle/msi/*.msi
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          fail_on_unmatched_files: true
