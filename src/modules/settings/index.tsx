@@ -4,6 +4,7 @@ import { music, useNowPlaying } from '../../core/nowplaying';
 import type { MusicSource } from '../music/logic';
 import { AiSection } from './AiSection';
 import { AppearanceSection } from './Appearance';
+import { ZoneSection } from './ZoneSection';
 import './styles.css';
 
 export default function SettingsModule() {
@@ -62,6 +63,8 @@ export default function SettingsModule() {
   return (
     <div class="set">
       <AppearanceSection />
+
+      <ZoneSection />
 
       <section>
         <h4>Island saat ciut</h4>

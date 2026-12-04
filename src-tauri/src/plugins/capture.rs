@@ -190,7 +190,14 @@ pub async fn capture_start(app: AppHandle, state: State<'_, CaptureState>, mode:
     }
 
     let init = format!("window.__OVERLAY__ = {{ mode: {:?}, scale: {} }};", mode, scale);
-    let win = WebviewWindowBuilder::new(&app, OVERLAY, WebviewUrl::App("overlay.html".into()))
+    let mut builder = WebviewWindowBuilder::new(&app, OVERLAY, WebviewUrl::App("overlay.html".into()));
+    // WebView2: semua webview dalam satu folder data WAJIB memakai opsi environment yang sama.
+    // Tanpa argumen browser yang sama dengan jendela utama, pembuatan overlay gagal dengan
+    // HRESULT 0x8007139F ("The group or resource is not in the correct state").
+    if let Some(args) = main_browser_args(&app) {
+        builder = builder.additional_browser_args(&args);
+    }
+    let win = builder
         .title("OmniWidget Capture")
         .initialization_script(&init)
         .decorations(false)
@@ -215,6 +222,16 @@ pub async fn capture_start(app: AppHandle, state: State<'_, CaptureState>, mode:
     let _ = win.show();
     let _ = win.set_focus();
     Ok(())
+}
+
+/// `additionalBrowserArgs` jendela utama (tauri.conf.json), untuk disamakan di overlay.
+fn main_browser_args(app: &AppHandle) -> Option<String> {
+    app.config()
+        .app
+        .windows
+        .iter()
+        .find(|w| w.label == crate::core::lifecycle::MAIN)
+        .and_then(|w| w.additional_browser_args.clone())
 }
 
 /// Potongan 15x15 RGBA (900 byte, biner mentah) di sekitar titik CSS (x, y) overlay.

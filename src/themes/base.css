@@ -135,7 +135,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 .isle:focus-visible { outline-offset: 2px; }
 
 .isle--clock {
-  gap: 7px; padding: 0 11px; cursor: grab; color: var(--text);
+  gap: 8px; height: 30px; padding: 0 12px 0 10px; cursor: grab; color: var(--text);
   background: var(--surface);
   box-shadow: inset 0 0 0 1px var(--border-c);
 }
@@ -146,6 +146,14 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 .isle__time--stack { display: flex; flex-direction: column; align-items: center; line-height: 1.05; font-size: 12px; }
 .isle__time--stack b { font-weight: 650; }
 .isle__time--stack b + b { color: var(--text-dim); }
+.isle__time--stack small {
+  font-size: 8.5px; font-weight: 600; line-height: 1.15; color: var(--text-dim); letter-spacing: 0.01em; white-space: nowrap;
+}
+.isle__time--stack small:first-of-type { margin-top: 3px; padding-top: 3px; border-top: 1px solid var(--border-c); }
+/* Jam + tanggal dalam dua baris ringkas (tidak menambah tinggi bar). */
+.isle__dt { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; line-height: 1.1; }
+.isle__dt .isle__time { font-size: 12px; }
+.isle__date { font-size: 9.5px; font-weight: 550; color: var(--text-dim); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .isle--clock:active { cursor: grabbing; }
 .isle__time { font-weight: 650; font-size: 12.5px; letter-spacing: 0.01em; font-variant-numeric: tabular-nums; }
 .isle__dot {
@@ -492,3 +500,25 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 .progress > i { background: linear-gradient(90deg, var(--accent), var(--accent-2)); transition: width 200ms ease-out; }
 .host { scrollbar-gutter: stable; }
 :where(button, [role='tab'], [role='option']):focus-visible { outline-offset: 2px; }
+
+/* ---------- Gaya Anchored: notch menyatu dengan tepi layar ----------
+   Bentuknya clip-path path() dari App (shell/notch.ts): badan + dua flare cekung di pangkal.
+   Tanpa garis tepi persegi (tidak mengikuti bentuk), jam rata tanpa kapsul. --flare = FLARE. */
+:root[data-layout='anchored'] { --flare: 12px; }
+:root[data-layout='anchored'] .island { box-shadow: none; border-radius: 0; }
+:root[data-layout='anchored'] .island[data-phase='pill'] { border-radius: 0; }
+:root[data-layout='anchored'] .isle--clock { background: transparent; box-shadow: none; }
+:root[data-layout='anchored'] .isle--clock:hover { background: var(--surface-2); }
+:root[data-layout='anchored'][data-edge='top'] .island__panel,
+:root[data-layout='anchored'][data-edge='bottom'] .island__panel { left: var(--flare); right: var(--flare); }
+:root[data-layout='anchored'][data-edge='left'] .island__panel,
+:root[data-layout='anchored'][data-edge='right'] .island__panel { top: var(--flare); bottom: var(--flare); }
+/* Garis pemisah bar-panel tidak sampai ke flare. */
+:root[data-layout='anchored'] .island__panel { border-color: transparent; }
+:root[data-layout='anchored'] .island__panel::before {
+  content: ''; position: absolute; left: 14px; right: 14px; top: 0; height: 1px; background: var(--border-c);
+}
+:root[data-layout='anchored'][data-edge='bottom'] .island__panel::before { top: auto; bottom: 0; }
+:root[data-layout='anchored'][data-edge='left'] .island__panel::before,
+:root[data-layout='anchored'][data-edge='right'] .island__panel::before { left: 0; right: auto; top: 14px; bottom: 14px; width: 1px; height: auto; }
+:root[data-layout='anchored'][data-edge='right'] .island__panel::before { left: auto; right: 0; }

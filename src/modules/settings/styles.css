@@ -131,3 +131,31 @@
 @media (prefers-reduced-motion: reduce) {
   .edgepick__slot, .swatch, .theme { transition: none; }
 }
+
+/* ---------- Zona waktu ---------- */
+.tz__now { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 12px; background: var(--surface-2); }
+.tz__clock { display: flex; flex-direction: column; gap: 1px; }
+.tz__clock strong { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.tz__clock span, .tz__where .muted { font-size: 11px; }
+.tz__where { margin-left: auto; display: flex; flex-direction: column; align-items: flex-end; gap: 1px; text-align: right; min-width: 0; }
+.tz__where > span:first-child { font-weight: 650; font-size: 12.5px; }
+.tz__search { position: relative; margin-top: 10px; }
+.tz__search svg {
+  position: absolute; left: 10px; top: 50%; width: 14px; height: 14px; transform: translateY(-50%);
+  fill: none; stroke: var(--text-dim); stroke-width: 1.6; stroke-linecap: round; pointer-events: none;
+}
+.tz__search .field { padding-left: 31px; }
+.tz__list { list-style: none; margin: 6px 0 0; padding: 4px; border-radius: 12px; background: var(--surface-2); animation: rise 200ms var(--ease) both; }
+.tz__item {
+  display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 9px; border: 0; border-radius: 9px;
+  background: transparent; color: var(--text); text-align: left;
+  transition: background var(--motion);
+}
+.tz__item:hover, .tz__item:focus-visible { background: var(--surface); }
+.tz__item[aria-selected='true'] { background: var(--accent-soft); }
+.tz__city { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: 12.5px; font-weight: 600; }
+.tz__city small { font-size: 10.5px; font-weight: 500; }
+.tz__off { flex: none; font-size: 11px; font-variant-numeric: tabular-nums; }
+.tz__time { flex: none; width: 64px; text-align: right; font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.tz__empty { padding: 8px 9px; font-size: 12px; }
+.tz__reset { margin-top: 8px; }

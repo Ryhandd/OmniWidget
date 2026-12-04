@@ -1,29 +1,12 @@
 import type { Ref } from 'preact';
-import { useEffect, useState } from 'preact/hooks';
+import { useState } from 'preact/hooks';
 import { bridge } from '../core/bridge';
 import { useIndicators } from '../core/indicators';
 import { useNowPlaying } from '../core/nowplaying';
 import { MODULES } from '../core/registry';
+import { useClock } from '../core/clock';
 
-const clock = () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-const today = () => new Date().toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
 const snap = () => bridge.invoke('window_snap').catch(() => {});
-
-/** Jam hanya berdetak saat bar terlihat; timer berhenti ketika panel terbuka penuh. */
-function useClock(on: boolean) {
-  const [time, setTime] = useState(clock());
-  useEffect(() => {
-    if (!on) return;
-    let t: number;
-    const tick = () => {
-      setTime(clock());
-      t = window.setTimeout(tick, 60_000 - (Date.now() % 60_000) + 50);
-    };
-    tick();
-    return () => clearTimeout(t);
-  }, [on]);
-  return time;
-}
 
 type Props = {
   /** Tab yang sudah dipilih (disimpan). */
@@ -52,7 +35,7 @@ type Props = {
  * salah satu island membuka panel modul tersebut. Klik menyimpan pilihan ke localStorage.
  */
 export function IslandBar({ active, shown, live, compact, behavior, vertical = false, measureRef, onHover, onSelect, onOpen }: Props) {
-  const time = useClock(live);
+  const clk = useClock(live);
   const items = useIndicators();
   const np = useNowPlaying();
   const playing = np.snap?.available && np.snap.title ? np.snap : null;
@@ -81,18 +64,25 @@ export function IslandBar({ active, shown, live, compact, behavior, vertical = f
       <div
         class="isle isle--clock"
         data-tauri-drag-region
-        title={liveText ? `${today()}\n${liveText}` : today()}
+        title={liveText ? `${clk.long}\n${liveText}` : clk.long}
         onDblClick={snap}
         onClick={onOpen}
       >
         <i class={`isle__dot${items.length || playing ? ' is-live' : ''}`} data-tauri-drag-region aria-hidden="true" />
         {vertical ? (
-          // Kolom sempit: jam & menit ditumpuk, tanpa AM/PM.
+          // Kolom sempit: jam & menit ditumpuk (24 jam), lalu tanggal-bulan dan tahun kecil.
           <span class="isle__time isle__time--stack" data-tauri-drag-region>
-            {(time.match(/\d+/g) ?? [time]).slice(0, 2).map((p, i) => <b key={i} data-tauri-drag-region>{p.padStart(2, '0')}</b>)}
+            <b data-tauri-drag-region>{clk.hh}</b>
+            <b data-tauri-drag-region>{clk.mm}</b>
+            <small data-tauri-drag-region>{clk.day} {clk.mon}</small>
+            <small data-tauri-drag-region>{clk.year}</small>
           </span>
         ) : (
-          <span class="isle__time" data-tauri-drag-region>{time}</span>
+          // Dua baris ringkas: jam besar, tanggal-bulan-tahun kecil di bawahnya.
+          <span class="isle__dt" data-tauri-drag-region>
+            <span class="isle__time" data-tauri-drag-region>{clk.time}</span>
+            <span class="isle__date" data-tauri-drag-region>{clk.date}</span>
+          </span>
         )}
         {playing && (
           <span

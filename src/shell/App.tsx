@@ -6,6 +6,7 @@ import { islandHold } from '../core/hold';
 import { startNowPlaying } from '../core/nowplaying';
 import { MODULES } from '../core/registry';
 import { getDock, isVertical, useDock } from '../core/dock';
+import { FLARE, notchPath } from './notch';
 import { Header } from './Handle';
 import { IslandBar } from './IslandBar';
 import { ModuleHost } from './ModuleHost';
@@ -78,6 +79,16 @@ export function App() {
   const vertical = isVertical(dock.edge);
   const verticalRef = useRef(vertical);
   verticalRef.current = vertical;
+  const anchored = dock.layout === 'anchored';
+  /** Panjang jendela pill yang dilaporkan ke Rust: Anchored butuh ruang untuk dua flare di pangkalnya. */
+  const pillLen = (len: number) => len + (getDock().layout === 'anchored' ? 2 * FLARE : 0);
+
+  const [view, setView] = useState({ w: window.innerWidth, h: window.innerHeight });
+  useEffect(() => {
+    const on = () => setView({ w: window.innerWidth, h: window.innerHeight });
+    window.addEventListener('resize', on);
+    return () => window.removeEventListener('resize', on);
+  }, []);
 
   const [pw, setPw] = useState(470);
   const pwRef = useRef(470);
@@ -120,7 +131,7 @@ export function App() {
       // Fase pill dulu (clip langsung berbentuk baris island, tanpa transisi), baru jendela mengecil.
       setPhase('pill');
       setPreview(null);
-      bridge.invoke('window_set_mode', { mode: 'pill', width: pwRef.current, vertical: verticalRef.current }).catch(() => {});
+      bridge.invoke('window_set_mode', { mode: 'pill', width: pillLen(pwRef.current), vertical: verticalRef.current }).catch(() => {});
     }, morphMs());
   }, []);
 
@@ -271,7 +282,7 @@ export function App() {
       setPw(w);
       clearTimeout(t);
       t = window.setTimeout(() => {
-        if (phaseRef.current === 'pill') bridge.invoke('window_set_mode', { mode: 'pill', width: pwRef.current, vertical: verticalRef.current }).catch(() => {});
+        if (phaseRef.current === 'pill') bridge.invoke('window_set_mode', { mode: 'pill', width: pillLen(pwRef.current), vertical: verticalRef.current }).catch(() => {});
       }, 60);
     });
     ro.observe(el);
@@ -287,10 +298,10 @@ export function App() {
       const len = Math.min(PILL_W.max, Math.max(PILL_W.min, Math.ceil(vertical ? r.height : r.width)));
       pwRef.current = len;
       setPw(len);
-      if (phaseRef.current === 'pill') bridge.invoke('window_set_mode', { mode: 'pill', width: len, vertical }).catch(() => {});
+      if (phaseRef.current === 'pill') bridge.invoke('window_set_mode', { mode: 'pill', width: pillLen(len), vertical }).catch(() => {});
     });
     return () => cancelAnimationFrame(id);
-  }, [dock.edge]);
+  }, [dock.edge, dock.layout]);
 
   const togglePin = () => setPinned((v) => { write(PIN_KEY, v ? '0' : '1'); return !v; });
 
@@ -313,7 +324,7 @@ export function App() {
       class="island"
       data-phase={phase}
       data-pinned={pinned ? '' : undefined}
-      style={`--pw:${pw}px`}
+      style={`--pw:${pw}px${anchored ? `;clip-path:${notchPath({ w: view.w, h: view.h, edge: dock.edge, len: pw, thick: vertical ? 46 : 38, open: phase === 'open' })}` : ''}`}
       onPointerEnter={onEnter}
       onPointerMove={onMove}
       onPointerDown={onDown}
