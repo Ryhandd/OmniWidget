@@ -19,6 +19,8 @@ Mode pengembangan (hot reload): `npm run dev`.
 ## Opsi B — GitHub Actions (tanpa install apa pun)
 Push project ke GitHub → tab **Actions** → **Build Windows** → **Run workflow** → setelah selesai unduh artifact **OmniWidget-windows**.
 
+Untuk rilis resmi: `git tag v1.0.1 && git push origin v1.0.1`. Installer otomatis diunggah ke halaman **Releases** dengan versi sesuai tag.
+
 ## Catatan
 - Installer belum ditandatangani (code signing berbayar), jadi SmartScreen bisa muncul: klik *More info → Run anyway*.
 - Semua fitur Converter (gambar, PDF, audio, dokumen, termasuk DOCX ↔ PDF) berjalan tanpa komponen tambahan. LibreOffice opsional: bila terpasang, DOCX → PDF otomatis memakainya untuk tata letak lebih akurat.
