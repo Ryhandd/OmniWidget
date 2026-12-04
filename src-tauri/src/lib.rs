@@ -6,8 +6,44 @@ use tauri_plugin_global_shortcut::{Builder as ShortcutBuilder, ShortcutState};
 
 use crate::core::{lifecycle, state::ShellState, storage::Storage, tray, window_manager};
 
+/// Berkas log startup/crash. Build rilis Windows tidak punya konsol, jadi galat yang dulu hanya
+/// `eprintln!` hilang begitu saja: tulis juga ke sini agar penyebab "aplikasi tidak mau terbuka" terlihat.
+fn log_path() -> std::path::PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("com.omniwidget.app");
+    let _ = std::fs::create_dir_all(&base);
+    base.join("omniwidget.log")
+}
+
+pub(crate) fn log_line(msg: &str) {
+    use std::io::Write;
+    eprintln!("[omniwidget] {msg}");
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log_path()) {
+        let _ = writeln!(f, "[{secs}] {msg}");
+    }
+}
+
+/// Modul pelengkap yang gagal disiapkan tidak boleh membuat seluruh aplikasi gagal terbuka.
+fn soft<E: std::fmt::Display>(name: &str, r: Result<(), E>) {
+    if let Err(e) = r {
+        log_line(&format!("setup {name} gagal, modul dilewati: {e}"));
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        log_line(&format!("PANIC: {info}"));
+        default_hook(info);
+    }));
+
     let app = tauri::Builder::default()
         // Harus plugin PERTAMA: instance kedua langsung keluar dan memunculkan widget yang sudah jalan.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| window_manager::toggle_show(app)))
@@ -45,7 +81,11 @@ pub fn run() {
             app.manage(ShellState::new());
             // SQLite (WAL) di app_data: draft & pengaturan modul. Dibuka sekali; dilepas bersama proses.
             let db_path = app.path().app_data_dir()?.join("omniwidget.db");
-            app.manage(Storage::open(&db_path)?);
+            let storage = Storage::open(&db_path).map_err(|e| {
+                log_line(&format!("database {} tidak bisa dibuka: {e}", db_path.display()));
+                e
+            })?;
+            app.manage(storage);
             // Pengaturan shell (sleep, lock snap, island) dari kv.
             app.state::<ShellState>().load_persisted(&app.state::<Storage>());
             // Satu timer untuk reminder & Pomodoro (TDD 4.3/4.4).
@@ -53,16 +93,17 @@ pub fn run() {
             app.manage(crate::plugins::capture::CaptureState::default());
             app.manage(crate::plugins::qr::QrState::default());
             app.manage(crate::plugins::sysmon::SysState::default());
-            crate::plugins::todo::setup(app.handle())?;
-            crate::plugins::pomodoro::setup(app.handle())?;
+            // Modul di bawah ini pelengkap: galat dicatat ke omniwidget.log, widget tetap terbuka.
+            soft("todo", crate::plugins::todo::setup(app.handle()));
+            soft("pomodoro", crate::plugins::pomodoro::setup(app.handle()));
             crate::core::scheduler::start(app.handle());
             // Clipboard Manager: resident (watcher event-driven), butuh Storage di atas.
-            crate::plugins::clipboard::setup(app.handle())?;
+            soft("clipboard", crate::plugins::clipboard::setup(app.handle()));
             crate::plugins::converter::setup(app.handle());
-            crate::plugins::spotify::setup(app.handle())?;
+            soft("spotify", crate::plugins::spotify::setup(app.handle()));
             // Now-playing Spotify Free lewat Windows SMTC (tanpa Premium).
-            crate::plugins::nowplaying::setup(app.handle())?;
-            tray::init(app.handle())?;
+            soft("nowplaying", crate::plugins::nowplaying::setup(app.handle()));
+            soft("tray", tray::init(app.handle()));
             lifecycle::spawn_idle_watcher(app.handle().clone());
             // Penjaga RAM: kembalikan working set ke OS saat memori sistem menekan, tanpa menutup widget.
             crate::plugins::sysmon::spawn_memory_guard(app.handle().clone());
