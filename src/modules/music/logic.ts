@@ -1,4 +1,4 @@
-// Logika murni modul Musik: format waktu, interpolasi posisi, riwayat, dan tautan Spotify.
+// Logika murni modul Musik: format waktu, interpolasi posisi, riwayat, dan tautan Spotify/YouTube Music.
 // Tanpa Preact/Tauri supaya ikut teruji di `npm run test:web`.
 
 export type RepeatMode = 'off' | 'list' | 'track';
@@ -30,6 +30,23 @@ export type TrackInfo = Pick<Snapshot, 'title' | 'artist' | 'album' | 'app'>;
 export type HistoryEntry = TrackInfo & { at: number };
 
 export type PlaylistShortcut = { id: string; name: string; uri: string };
+
+/**
+ * Sumber musik pilihan pengguna. Keduanya gratis:
+ * - `spotify`: aplikasi Spotify desktop (akun Free cukup).
+ * - `ytmusic`: YouTube Music di browser (gratis dengan iklan, tanpa Premium, tanpa login wajib).
+ * Kontrol tetap lewat sesi media Windows (SMTC), jadi tidak ada API key atau scraping.
+ */
+export type MusicSource = 'spotify' | 'ytmusic';
+
+export const MUSIC_SOURCES: Record<MusicSource, { name: string; where: string }> = {
+  spotify: { name: 'Spotify', where: 'aplikasi Spotify' },
+  ytmusic: { name: 'YouTube Music', where: 'browser' },
+};
+
+export function parseSource(raw: string | null): MusicSource {
+  return raw === 'ytmusic' ? 'ytmusic' : 'spotify';
+}
 
 export const HISTORY_MAX = 40;
 
@@ -92,19 +109,81 @@ export function parseSpotifyLink(raw: string): string | null {
   return m ? `spotify:${m[1]}:${m[2]}` : null;
 }
 
-export function searchUri(query: string): string {
-  return `spotify:search:${encodeURIComponent(query.trim())}`;
+const YT_HOSTS = new Set(['music.youtube.com', 'www.youtube.com', 'youtube.com', 'm.youtube.com', 'youtu.be']);
+const YT_ID = /^[A-Za-z0-9_-]{2,64}$/;
+const YT_MUSIC = 'https://music.youtube.com';
+
+/**
+ * Terima tautan YouTube Music/YouTube (playlist, lagu, album, artis, youtu.be) dan normalkan ke
+ * `https://music.youtube.com/...` supaya selalu terbuka di pemutar musik, bukan halaman video.
+ */
+export function parseYtMusicLink(raw: string): string | null {
+  const s = raw.trim();
+  if (!s) return null;
+  let url: URL;
+  try {
+    url = new URL(s);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+  if (!YT_HOSTS.has(url.hostname)) return null;
+
+  const list = url.searchParams.get('list');
+  if (url.hostname === 'youtu.be') {
+    const id = url.pathname.slice(1).replace(/\/$/, '');
+    return YT_ID.test(id) ? `${YT_MUSIC}/watch?v=${id}` : null;
+  }
+  if (url.pathname === '/playlist') {
+    return list && YT_ID.test(list) ? `${YT_MUSIC}/playlist?list=${list}` : null;
+  }
+  if (url.pathname === '/watch') {
+    const v = url.searchParams.get('v');
+    if (!v || !YT_ID.test(v)) return null;
+    return list && YT_ID.test(list) ? `${YT_MUSIC}/watch?v=${v}&list=${list}` : `${YT_MUSIC}/watch?v=${v}`;
+  }
+  const m = /^\/(browse|channel)\/([A-Za-z0-9_-]{2,64})\/?$/.exec(url.pathname);
+  if (m && url.hostname === 'music.youtube.com') return `${YT_MUSIC}/${m[1]}/${m[2]}`;
+  return null;
 }
 
-export function songSearchUri(track: TrackInfo): string {
-  return searchUri([track.title, track.artist].filter(Boolean).join(' '));
+export function parseLink(raw: string, source: MusicSource): string | null {
+  return source === 'ytmusic' ? parseYtMusicLink(raw) : parseSpotifyLink(raw);
+}
+
+export function searchUri(query: string, source: MusicSource = 'spotify'): string {
+  const q = encodeURIComponent(query.trim());
+  return source === 'ytmusic' ? `${YT_MUSIC}/search?q=${q}` : `spotify:search:${q}`;
+}
+
+export function songSearchUri(track: TrackInfo, source: MusicSource = 'spotify'): string {
+  return searchUri([track.title, track.artist].filter(Boolean).join(' '), source);
+}
+
+/** Halaman awal sumber: membuka aplikasi Spotify, atau YouTube Music di browser bawaan. */
+export function homeUri(source: MusicSource): string {
+  return source === 'ytmusic' ? `${YT_MUSIC}/` : 'spotify:';
+}
+
+/** Sumber sebuah pintasan tersimpan, dilihat dari bentuk URI-nya. */
+export function sourceOfUri(uri: string): MusicSource {
+  return uri.startsWith(YT_MUSIC) ? 'ytmusic' : 'spotify';
+}
+
+/** Jenis pintasan untuk teks kecil di daftar (playlist, lagu, album, ...). */
+export function linkKind(uri: string): string {
+  if (sourceOfUri(uri) === 'spotify') return uri.replace(/^spotify:/, '').split(':')[0] || 'spotify';
+  if (uri.includes('/playlist?')) return 'playlist';
+  if (uri.includes('/watch?')) return uri.includes('&list=') ? 'lagu + antrean' : 'lagu';
+  if (uri.includes('/channel/')) return 'artis';
+  return 'album / artis';
 }
 
 /** Buang judul iklan dari riwayat; iklan Spotify bukan lagu yang ingin diingat pengguna. */
 export function isHistoryWorthy(track: TrackInfo): boolean {
   const title = track.title.trim();
   if (!title) return false;
-  return !/^(advertisement|iklan|spotify)$/i.test(title);
+  return !/^(advertisement|iklan|spotify|youtube music)$/i.test(title);
 }
 
 /** Riwayat terbaru di atas, satu baris per lagu (judul+artis), maksimal `limit`. */
@@ -128,9 +207,13 @@ export function historyKey(t: TrackInfo): string {
 export function appLabel(aumid: string): string {
   const a = aumid.toLowerCase();
   if (a.includes('spotify')) return 'Spotify';
+  if (a.includes('youtube')) return 'YouTube Music';
   if (a.includes('chrome')) return 'Google Chrome';
   if (a.includes('msedge')) return 'Microsoft Edge';
   if (a.includes('firefox')) return 'Firefox';
+  if (a.includes('brave')) return 'Brave';
+  if (a.includes('opera')) return 'Opera';
+  if (a.includes('vivaldi')) return 'Vivaldi';
   if (a.includes('vlc')) return 'VLC';
   if (a.includes('foobar')) return 'foobar2000';
   if (a.includes('zune') || a.includes('groove')) return 'Groove Music';

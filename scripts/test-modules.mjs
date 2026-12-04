@@ -645,6 +645,30 @@ const test = (name, fn) => { fn(); passed++; console.log('  ok  ' + name); };
     assert.equal(M.appLabel(''), 'Media');
   });
 
+  test('musik: sumber YouTube Music — tautan dinormalkan ke music.youtube.com', () => {
+    const pl = 'PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI';
+    assert.equal(M.parseYtMusicLink(`https://music.youtube.com/playlist?list=${pl}&si=x`), `https://music.youtube.com/playlist?list=${pl}`);
+    assert.equal(M.parseYtMusicLink(`https://www.youtube.com/playlist?list=${pl}`), `https://music.youtube.com/playlist?list=${pl}`);
+    assert.equal(M.parseYtMusicLink('https://youtu.be/dQw4w9WgXcQ?si=abc'), 'https://music.youtube.com/watch?v=dQw4w9WgXcQ');
+    assert.equal(M.parseYtMusicLink(`https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=${pl}`), `https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=${pl}`);
+    assert.equal(M.parseYtMusicLink('https://music.youtube.com/browse/MPREb_abc123'), 'https://music.youtube.com/browse/MPREb_abc123');
+    assert.equal(M.parseYtMusicLink('https://music.youtube.com.evil.io/playlist?list=x1'), null, 'host palsu ditolak');
+    assert.equal(M.parseYtMusicLink('https://music.youtube.com/watch?v=a%22b'), null, 'id aneh ditolak');
+    assert.equal(M.parseYtMusicLink('javascript:alert(1)'), null);
+    assert.equal(M.parseYtMusicLink(`https://open.spotify.com/playlist/${pl}`), null);
+    assert.equal(M.parseLink('https://youtu.be/dQw4w9WgXcQ', 'spotify'), null, 'parser mengikuti sumber');
+    assert.equal(M.searchUri('Ruang Sendiri', 'ytmusic'), 'https://music.youtube.com/search?q=Ruang%20Sendiri');
+    assert.equal(M.homeUri('ytmusic'), 'https://music.youtube.com/');
+    assert.equal(M.homeUri('spotify'), 'spotify:');
+    assert.equal(M.sourceOfUri(`https://music.youtube.com/playlist?list=${pl}`), 'ytmusic');
+    assert.equal(M.sourceOfUri('spotify:playlist:x'), 'spotify');
+    assert.equal(M.linkKind(`https://music.youtube.com/playlist?list=${pl}`), 'playlist');
+    assert.equal(M.linkKind('spotify:album:x'), 'album');
+    assert.equal(M.parseSource('ytmusic'), 'ytmusic');
+    assert.equal(M.parseSource(null), 'spotify', 'bawaan tetap Spotify');
+    assert.equal(M.parseSource('apa'), 'spotify');
+  });
+
   test('musik: riwayat dedup, filter iklan, dan batas', () => {
     const a = { title: 'Lagu A', artist: 'X', album: 'Al', app: 'a' };
     const b = { title: 'Lagu B', artist: 'Y', album: 'Al', app: 'a' };

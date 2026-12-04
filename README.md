@@ -34,7 +34,7 @@ Satu pulau kecil di atas layar yang menyimpan alat-alat harian Anda: to-do, pomo
 | ◷ **Pomodoro** | Timer fokus dengan sesi istirahat pendek dan panjang yang bisa diatur, plus notifikasi saat fase berganti. |
 | ⧉ **Clipboard** | Riwayat teks dan gambar yang pernah disalin, dengan pencarian dan item yang bisa disematkan. Disimpan terenkripsi (ChaCha20‑Poly1305, kunci di Windows Credential Manager). |
 | ⇄ **Converter** | Seret dan lepas berkas untuk mengonversi gambar (PNG, JPG, WEBP, BMP, GIF, ICO), audio (MP3, WAV, FLAC, OGG, M4A), dokumen (DOCX, Markdown, HTML, TXT), serta PDF ke gambar, teks, atau DOCX. |
-| ♪ **Musik** | Menampilkan lagu yang sedang diputar beserta sampulnya dan tombol kontrol, untuk pemutar apa pun di Windows. Mendukung integrasi akun Spotify. |
+| ♪ **Musik** | Menampilkan lagu yang sedang diputar beserta sampulnya dan tombol kontrol, untuk pemutar apa pun di Windows. Pilih sumbernya di **Pengaturan → Musik**: Spotify (akun Free cukup) atau YouTube Music di browser (gratis dengan iklan, tanpa Premium). |
 | ☀ **Kecerahan** | Mengatur kecerahan monitor langsung dari widget, dengan preset cepat. |
 | ◉ **Eyedropper & Penggaris** | Ambil warna dari mana saja di layar (HEX, RGB, HSL, HSV, CSS) dan ukur jarak dalam piksel. |
 | ▦ **QR Code** | Buat kode QR untuk teks, tautan, atau kredensial Wi‑Fi, lalu simpan sebagai PNG atau SVG. |
