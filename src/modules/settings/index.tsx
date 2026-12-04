@@ -83,7 +83,7 @@ export default function SettingsModule() {
           <input type="checkbox" checked={lock} onChange={(e) => toggleLock((e.target as HTMLInputElement).checked)} />
           <span>Selalu kembali ke top-center</span>
         </label>
-        <div class="set__note muted">Klik dua kali pada handle untuk reset posisi. Hotkey: Ctrl+Alt+Space.</div>
+        <div class="set__note muted">Klik dua kali pada handle untuk reset posisi. Hotkey: Ctrl+Alt+Space (bila bentrok dengan aplikasi lain: Ctrl+Alt+W).</div>
       </section>
 
       <section>
@@ -102,7 +102,7 @@ export default function SettingsModule() {
           <button class="btn btn--ghost" onClick={sleepNow}>Tidur sekarang</button>
         </div>
         {sleepNote && <div class="set__note err">{sleepNote}</div>}
-        <div class="set__note muted">WebView dihancurkan; hanya tray dan hotkey yang aktif. Bangun lewat Ctrl+Alt+Space atau klik ikon tray.</div>
+        <div class="set__note muted">WebView dihancurkan; hanya tray dan hotkey yang aktif. Bangun lewat hotkey (Ctrl+Alt+Space, atau Ctrl+Alt+W bila bentrok) atau klik ikon tray.</div>
       </section>
 
       <section>

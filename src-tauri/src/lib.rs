@@ -36,6 +36,26 @@ fn soft<E: std::fmt::Display>(name: &str, r: Result<(), E>) {
     }
 }
 
+/// Hotkey toggle widget. Kombinasi yang sudah dipegang aplikasi lain dilewati (dicatat ke log),
+/// lalu dicoba cadangan; widget tetap bisa dibuka lewat tray walau semuanya gagal.
+const HOTKEYS: [&str; 3] = ["ctrl+alt+space", "ctrl+alt+w", "ctrl+shift+alt+space"];
+
+fn register_hotkey(app: &tauri::AppHandle) {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+    for key in HOTKEYS {
+        match app.global_shortcut().register(key) {
+            Ok(()) => {
+                if key != HOTKEYS[0] {
+                    log_line(&format!("hotkey {} dipakai aplikasi lain, memakai {key}", HOTKEYS[0]));
+                }
+                return;
+            }
+            Err(e) => log_line(&format!("hotkey {key} gagal didaftarkan: {e}")),
+        }
+    }
+    log_line("tidak ada hotkey yang bisa didaftarkan; buka widget lewat ikon tray");
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let default_hook = std::panic::take_hook();
@@ -52,9 +72,9 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(
+            // Hotkey TIDAK didaftarkan di sini: bila kombinasi sudah dipakai aplikasi lain, inisialisasi
+            // plugin gagal dan seluruh aplikasi panic sebelum jendela muncul. Didaftarkan di `setup`.
             ShortcutBuilder::new()
-                .with_shortcuts(["ctrl+alt+space"])
-                .expect("hotkey tidak valid")
                 .with_handler(|app, _shortcut, event| {
                     if event.state == ShortcutState::Pressed {
                         window_manager::toggle(app);
@@ -107,6 +127,7 @@ pub fn run() {
             lifecycle::spawn_idle_watcher(app.handle().clone());
             // Penjaga RAM: kembalikan working set ke OS saat memori sistem menekan, tanpa menutup widget.
             crate::plugins::sysmon::spawn_memory_guard(app.handle().clone());
+            register_hotkey(app.handle());
             // Jendela dibuat tersembunyi (tauri.conf.json): posisikan dulu, baru tampil -> tanpa kedip.
             if let Some(w) = app.get_webview_window(lifecycle::MAIN) {
                 window_manager::show(&w, window_manager::Placement::TopCenter);
