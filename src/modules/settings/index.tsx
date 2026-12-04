@@ -2,14 +2,12 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { bridge } from '../../core/bridge';
 import { music, useNowPlaying } from '../../core/nowplaying';
 import type { MusicSource } from '../music/logic';
-import { THEMES, applyTheme } from '../../themes/theme';
 import { AiSection } from './AiSection';
+import { AppearanceSection } from './Appearance';
 import './styles.css';
 
 export default function SettingsModule() {
   const musicSource = useNowPlaying().source;
-  const [theme, setTheme] = useState(document.documentElement.dataset.theme ?? 'default');
-  const [lock, setLock] = useState(false);
   const [sleepMin, setSleepMin] = useState(5);
   const [sleepNote, setSleepNote] = useState('');
   const [autostart, setAutostart] = useState(false);
@@ -19,9 +17,9 @@ export default function SettingsModule() {
 
   // Nilai awal berasal dari Rust (sumber kebenaran), bukan dari state lokal.
   useEffect(() => {
-    bridge.invoke<{ lockSnap: boolean; sleepAfterMin: number; islandBehavior: string }>('shell_get_state')
+    bridge.invoke<{ sleepAfterMin: number; islandBehavior: string }>('shell_get_state')
       .then((s) => {
-        setLock(s.lockSnap); setSleepMin(s.sleepAfterMin);
+        setSleepMin(s.sleepAfterMin);
         if (islandTouched.current) return;
         const v = s.islandBehavior === 'island_auto_open' ? 'auto' : 'hover';
         setIslandBehavior(v);
@@ -60,39 +58,36 @@ export default function SettingsModule() {
       .catch(() => {});
   };
 
-  const pickTheme = async (id: string) => { setTheme(id); await applyTheme(id); };
-  const toggleLock = (v: boolean) => { setLock(v); bridge.invoke('window_set_lock_snap', { locked: v }).catch(() => {}); };
 
   return (
     <div class="set">
+      <AppearanceSection />
+
       <section>
-        <h4>Tema</h4>
-        <select class="field" value={theme} onChange={(e) => pickTheme((e.target as HTMLSelectElement).value as 'auto' | 'hover')}>
-          {Object.entries(THEMES).map(([id, t]) => <option key={id} value={id}>{t.name}</option>)}
-        </select>
+        <h4>Island saat ciut</h4>
+        <div class="seg" role="radiogroup" aria-label="Tampilan island saat ciut">
+          <button type="button" role="radio" aria-checked={islandBehavior === 'hover'} aria-pressed={islandBehavior === 'hover'} onClick={() => pickIslandBehavior('hover')}>Jam saja</button>
+          <button type="button" role="radio" aria-checked={islandBehavior === 'auto'} aria-pressed={islandBehavior === 'auto'} onClick={() => pickIslandBehavior('auto')}>Semua menu</button>
+        </div>
+        <div class="set__note muted">
+          {islandBehavior === 'hover' ? 'Hanya jam yang terlihat; menu muncul saat kursor di atas widget.' : 'Semua ikon menu selalu terlihat.'}
+          {' '}Saat lagu diputar (posisi atas/bawah), island menampilkan jam + judul lagu.
+        </div>
       </section>
 
       <section>
         <h4>Startup</h4>
-        <label class="set__row">
-          <input type="checkbox" checked={autostart} onChange={(e) => toggleAutostart((e.target as HTMLInputElement).checked)} />
-          <span>Jalankan OmniWidget saat laptop menyala</span>
+        <label class="set__row set__row--switch">
+          <span class="grow">Jalankan OmniWidget saat laptop menyala</span>
+          <input type="checkbox" class="switch" checked={autostart} onChange={(e) => toggleAutostart((e.target as HTMLInputElement).checked)} />
         </label>
-      </section>
-
-      <section>
-        <h4>Posisi</h4>
-        <label class="set__row">
-          <input type="checkbox" checked={lock} onChange={(e) => toggleLock((e.target as HTMLInputElement).checked)} />
-          <span>Selalu kembali ke top-center</span>
-        </label>
-        <div class="set__note muted">Klik dua kali pada handle untuk reset posisi. Hotkey: Ctrl+Alt+Space (bila bentrok dengan aplikasi lain: Ctrl+Alt+W).</div>
+        <div class="set__note muted">Hotkey: Ctrl+Alt+Space (bila bentrok dengan aplikasi lain: Ctrl+Alt+W). Klik dua kali pada jam untuk menempel ulang.</div>
       </section>
 
       <section>
         <h4>Hemat memori</h4>
         <label class="set__row">
-          <span class="grow">Deep Sleep otomatis saat pill tidak dipakai</span>
+          <span class="grow">Deep Sleep otomatis saat tidak dipakai</span>
           <select class="field" style={{ width: 'auto' }} value={sleepMin} onChange={(e) => pickSleep(Number((e.target as HTMLSelectElement).value))}>
             <option value={0}>Mati</option>
             <option value={1}>1 menit</option>
@@ -101,34 +96,20 @@ export default function SettingsModule() {
             <option value={30}>30 menit</option>
           </select>
         </label>
-        <div class="set__row" style={{ marginTop: 8 }}>
+        <div class="set__row" style={{ marginTop: 10 }}>
           <button class="btn btn--ghost" onClick={sleepNow}>Tidur sekarang</button>
         </div>
         {sleepNote && <div class="set__note err">{sleepNote}</div>}
-        <div class="set__note muted">WebView dihancurkan; hanya tray dan hotkey yang aktif. Bangun lewat hotkey (Ctrl+Alt+Space, atau Ctrl+Alt+W bila bentrok) atau klik ikon tray.</div>
-      </section>
-
-      <section>
-        <h4>Tampilan island saat ciut</h4>
-        <label class="set__row">
-          <span class="grow">Mode tampilan</span>
-          <select class="field" style={{ width: 'auto' }} value={islandBehavior} onChange={(e) => pickIslandBehavior((e.target as HTMLSelectElement).value as 'auto' | 'hover')}>
-            <option value="hover">Hanya jam, menu muncul saat hover (default)</option>
-            <option value="auto">Semua menu selalu tampil</option>
-          </select>
-        </label>
-        <div class="set__note muted">Pengaturan ini berlaku saat widget ciut. Saat lagu diputar, island tetap menampilkan jam + lagu.</div>
+        <div class="set__note muted">WebView dihancurkan; hanya tray dan hotkey yang aktif. Bangun lewat hotkey atau klik ikon tray.</div>
       </section>
 
       <section>
         <h4>Musik</h4>
-        <label class="set__row">
-          <span class="grow">Sumber musik</span>
-          <select class="field" style={{ width: 'auto' }} value={musicSource} onChange={(e) => music.setSource((e.target as HTMLSelectElement).value as MusicSource)}>
-            <option value="spotify">Spotify (aplikasi desktop)</option>
-            <option value="ytmusic">YouTube Music (browser, gratis)</option>
-          </select>
-        </label>
+        <div class="seg" role="radiogroup" aria-label="Sumber musik">
+          {([['spotify', 'Spotify'], ['ytmusic', 'YouTube Music']] as Array<[MusicSource, string]>).map(([id, name]) => (
+            <button key={id} type="button" role="radio" aria-checked={musicSource === id} aria-pressed={musicSource === id} onClick={() => music.setSource(id)}>{name}</button>
+          ))}
+        </div>
         <div class="set__note muted">
           {musicSource === 'ytmusic'
             ? 'YouTube Music diputar di browser bawaan Anda, gratis dengan iklan dan tanpa Premium. Biarkan tabnya terbuka; play/jeda, lompat lagu, seek, dan volume dikontrol dari modul Musik.'
@@ -140,7 +121,6 @@ export default function SettingsModule() {
         <h4>AI (Anatomy Prompt)</h4>
         <AiSection />
       </section>
-
     </div>
   );
 }

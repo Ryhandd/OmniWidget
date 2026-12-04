@@ -1,15 +1,24 @@
-/* Token default (tema "Midnight", gaya Dynamic Island). Komponen hanya memakai variabel ini. */
+/* Token default (tema "Midnight"). Komponen hanya memakai variabel ini; Pengaturan > Tampilan
+   bisa menimpa warna mana pun + opacity lewat inline style di <html> (lihat appearance.ts). */
 :root {
-  --bg: #0b0c0f; --surface: #15171c; --surface-2: #1f2229; --text: #f3f4f6; --text-dim: #8b919e;
+  --bg: #0e0f13; --surface: #181a20; --surface-2: #23262e; --text: #f4f5f7; --text-dim: #8f94a1;
   --accent: #8b9dff; --accent-text: #0b0c0f; --accent-2: #4ade80; --danger: #fb7185;
-  --accent-soft: rgba(139, 157, 255, 0.16);
-  --border-w: 1px; --border-c: rgba(255, 255, 255, 0.08); --radius: 14px;
-  --shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
-  --font-ui: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, Roboto, sans-serif;
-  --motion: 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
+  --border-w: 1px; --border-c: rgba(255, 255, 255, 0.09); --radius: 16px;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px -8px rgba(0, 0, 0, 0.5);
+  --highlight: rgba(255, 255, 255, 0.06);
+  --font-ui: 'Segoe UI Variable Text', 'Segoe UI Variable', 'Inter', 'Segoe UI', system-ui, -apple-system, Roboto, sans-serif;
+  /* Identitas gerak: satu kurva utama (0.2,0,0,1), masuk melambat, keluar mempercepat. */
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --ease-in: cubic-bezier(0.3, 0, 1, 1);
+  --ease-spring: cubic-bezier(0.32, 0.72, 0, 1);
+  --motion: 160ms var(--ease);
   /* Island: bentuk pill (ciut) dan panel (mekar). Tema boleh menimpa. */
-  --pill-radius: 18px; --island-radius: 22px;
-  --morph: 300ms cubic-bezier(0.32, 0.72, 0, 1);
+  --pill-radius: 999px; --island-radius: 24px;
+  --morph: 300ms var(--ease-spring);
+  /* Opacity latar (0.35..1) dari Pengaturan; --bg-fill dipakai island & panel. */
+  --alpha: 1;
+  --bg-fill: color-mix(in srgb, var(--bg) calc(var(--alpha) * 100%), transparent);
   color-scheme: dark;
 }
 
@@ -39,24 +48,47 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 
 /* ================================================================ Island
    Jendela = ukuran pill saat ciut; saat mekar jendela membesar DULU lalu clip-path memekar.
-   --pw (lebar pill) di-set dari App, --ph tetap. */
+   Widget selalu menempel di tengah salah satu sisi (data-edge pada <html>), gaya floating
+   (sudut bulat penuh) atau anchored (sudut yang menyentuh tepi layar dibuat siku).
+   --pw = panjang baris island (diukur di App), --ph = ketebalannya. */
+:root { --ph: 38px; --rp: var(--pill-radius); --ro: var(--island-radius); }
+:root[data-edge='left'], :root[data-edge='right'] { --ph: 46px; }
+:root[data-layout='anchored'][data-edge='top'] { --rp: 0 0 var(--pill-radius) var(--pill-radius); --ro: 0 0 var(--island-radius) var(--island-radius); }
+:root[data-layout='anchored'][data-edge='bottom'] { --rp: var(--pill-radius) var(--pill-radius) 0 0; --ro: var(--island-radius) var(--island-radius) 0 0; }
+:root[data-layout='anchored'][data-edge='left'] { --rp: 0 var(--pill-radius) var(--pill-radius) 0; --ro: 0 var(--island-radius) var(--island-radius) 0; }
+:root[data-layout='anchored'][data-edge='right'] { --rp: var(--pill-radius) 0 0 var(--pill-radius); --ro: var(--island-radius) 0 0 var(--island-radius); }
+
 .island {
-  --ph: 36px;
   position: fixed; inset: 0; overflow: hidden;
-  background: var(--bg); color: var(--text);
-  border-radius: var(--island-radius);
-  box-shadow: inset 0 0 0 var(--border-w) var(--border-c);
-  clip-path: inset(0 round var(--island-radius));
-  transition: clip-path var(--morph), border-radius var(--morph), background var(--motion);
+  background: var(--bg-fill); color: var(--text);
+  border-radius: var(--ro);
+  box-shadow: inset 0 0 0 var(--border-w) var(--border-c), inset 0 1px 0 var(--highlight);
+  clip-path: inset(0 round var(--ro));
+  transition: clip-path var(--morph), background var(--motion);
 }
-.island[data-phase='pill'],
-.island[data-phase='opening'],
-.island[data-phase='closing'] {
-  clip-path: inset(0 calc((100% - var(--pw)) / 2) calc(100% - var(--ph)) round var(--pill-radius));
+/* Lapisan ambient: kilau lembut warna aksen dari sisi tempel, ala kaca. */
+.island::before {
+  content: ''; position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(120% 80% at var(--glow-at, 50% 0%), color-mix(in srgb, var(--accent) 9%, transparent), transparent 60%);
+  opacity: 0; transition: opacity 400ms var(--ease);
 }
+:root[data-edge='bottom'] .island::before { --glow-at: 50% 100%; }
+:root[data-edge='left'] .island::before { --glow-at: 0% 50%; }
+:root[data-edge='right'] .island::before { --glow-at: 100% 50%; }
+.island[data-phase='open']::before { opacity: 1; }
+
+/* Bentuk pill di tengah sisi tempel (dipakai juga saat jendela besar: opening/closing). */
+.island[data-phase='pill'], .island[data-phase='opening'], .island[data-phase='closing'] {
+  --cx: calc((100% - var(--pw)) / 2);
+  --far: calc(100% - var(--ph));
+  clip-path: inset(0 var(--cx) var(--far) round var(--rp));
+}
+:root[data-edge='bottom'] .island:is([data-phase='pill'], [data-phase='opening'], [data-phase='closing']) { clip-path: inset(var(--far) var(--cx) 0 round var(--rp)); }
+:root[data-edge='left'] .island:is([data-phase='pill'], [data-phase='opening'], [data-phase='closing']) { clip-path: inset(var(--cx) var(--far) var(--cx) 0 round var(--rp)); }
+:root[data-edge='right'] .island:is([data-phase='pill'], [data-phase='opening'], [data-phase='closing']) { clip-path: inset(var(--cx) 0 var(--cx) var(--far) round var(--rp)); }
 /* Pill: tanpa transisi bentuk (jendela sendiri yang berubah ukuran). */
-.island[data-phase='pill'] { border-radius: var(--pill-radius); transition: background var(--motion); }
-.island[data-phase='pill']:hover { background: var(--surface); }
+.island[data-phase='pill'] { border-radius: var(--rp); transition: background var(--motion); }
+.island[data-phase='pill']:hover { background: color-mix(in srgb, var(--surface) calc(var(--alpha) * 100%), transparent); }
 
 /* ---------- Lapisan baris island ---------- */
 .island__bar {
@@ -64,36 +96,56 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
   display: flex; align-items: center; justify-content: center;
   transition: transform var(--morph);
 }
-.island[data-phase='closing'] .island__bar { transform: translateY(-2px); }
+:root[data-edge='bottom'] .island__bar { top: auto; bottom: 0; }
+:root[data-edge='left'] .island__bar,
+:root[data-edge='right'] .island__bar { top: 0; bottom: 0; height: auto; width: var(--ph); }
+:root[data-edge='right'] .island__bar { left: auto; right: 0; }
+.island[data-phase='closing'] .island__bar { transform: scale(0.98); }
 
 /* Deretan island modul. Ikon saja saat ciut; hover menandai modul yang dipratinjau. */
 .islebar {
   position: relative; width: max-content; max-width: 100%;
-  display: flex; align-items: center; gap: 4px; padding: 0 6px;
+  display: flex; align-items: center; gap: 2px; padding: 0 5px;
   height: var(--ph); white-space: nowrap;
+}
+:root[data-edge='left'] .islebar, :root[data-edge='right'] .islebar {
+  flex-direction: column; width: var(--ph); height: max-content; max-height: 100%; padding: 5px 0;
 }
 .isle {
   position: relative; flex: none; display: flex; align-items: center; justify-content: center;
-  height: 27px; min-width: 30px; padding: 0 7px;
-  border: var(--border-w) solid var(--border-c); border-radius: 99px;
-  background: var(--surface); color: var(--text-dim); font-size: 14px; line-height: 1;
+  height: 28px; min-width: 30px; padding: 0 7px;
+  border: 0; border-radius: 99px;
+  background: transparent; color: var(--text-dim); font-size: 14px; line-height: 1;
   cursor: pointer;
-  transition: background var(--motion), color var(--motion), border-color var(--motion), transform var(--motion);
+  transition: background var(--motion), color var(--motion), transform 120ms var(--ease);
 }
+:root[data-edge='left'] .isle, :root[data-edge='right'] .isle { width: 34px; min-width: 0; height: 30px; padding: 0; }
 .isle:hover { background: var(--surface-2); color: var(--text); }
-.isle:active { transform: scale(0.94); }
-.isle[data-shown] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+.isle:active { transform: scale(0.92); }
+.isle[data-shown] { background: var(--accent-soft); color: var(--accent); }
 .isle[aria-selected='true'] .isle__icon { font-weight: 700; }
 .isle[aria-selected='true']::after {
-  content: ''; position: absolute; left: 50%; bottom: -4px; width: 3px; height: 3px;
+  content: ''; position: absolute; left: 50%; bottom: 1px; width: 10px; height: 2px;
   border-radius: 99px; background: var(--accent); transform: translateX(-50%);
 }
+:root[data-edge='bottom'] .isle[aria-selected='true']::after { bottom: auto; top: 1px; }
+:root[data-edge='left'] .isle[aria-selected='true']::after,
+:root[data-edge='right'] .isle[aria-selected='true']::after { left: auto; right: 1px; top: 50%; bottom: auto; width: 2px; height: 10px; transform: translateY(-50%); }
+:root[data-edge='right'] .isle[aria-selected='true']::after { right: auto; left: 1px; }
 .isle:focus-visible { outline-offset: 2px; }
 
 .isle--clock {
   gap: 7px; padding: 0 11px; cursor: grab; color: var(--text);
   background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border-c);
 }
+.isle--clock:hover { background: var(--surface-2); }
+:root[data-edge='left'] .isle--clock, :root[data-edge='right'] .isle--clock {
+  flex-direction: column; gap: 3px; width: 38px; height: auto; padding: 7px 0; border-radius: 14px;
+}
+.isle__time--stack { display: flex; flex-direction: column; align-items: center; line-height: 1.05; font-size: 12px; }
+.isle__time--stack b { font-weight: 650; }
+.isle__time--stack b + b { color: var(--text-dim); }
 .isle--clock:active { cursor: grabbing; }
 .isle__time { font-weight: 650; font-size: 12.5px; letter-spacing: 0.01em; font-variant-numeric: tabular-nums; }
 .isle__dot {
@@ -133,10 +185,10 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
   font-size: 11.5px; font-weight: 500; color: var(--text-dim);
 }
 .isle__badge {
-  position: absolute; top: 3px; right: 3px; width: 5px; height: 5px; border-radius: 99px;
-  background: var(--accent-2); box-shadow: 0 0 0 2px var(--surface);
+  position: absolute; top: 4px; right: 4px; width: 5px; height: 5px; border-radius: 99px;
+  background: var(--accent-2); box-shadow: 0 0 0 2px var(--bg);
 }
-.isle[data-shown] .isle__badge { box-shadow: 0 0 0 2px var(--accent-soft); }
+.isle[data-shown] .isle__badge { box-shadow: none; }
 .islebar__fade { display: none; }
 
 .pill {
@@ -266,43 +318,67 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
   .mini__bar > i { transition: none; }
 }
 
-/* ---------- Lapisan panel ---------- */
+
+/* ---------- Lapisan panel ----------
+   Panel menyatu dengan island (tanpa kartu bersarang); muncul dari arah sisi tempel. */
 .island__panel {
-  position: absolute; top: calc(var(--ph) + 2px); left: 8px; right: 8px; bottom: 8px;
+  position: absolute; top: var(--ph); left: 0; right: 0; bottom: 0;
   min-height: 0; min-width: 0; overflow: hidden;
   display: flex; flex-direction: column;
-  background: var(--bg);
-  border: var(--border-w) solid var(--border-c);
-  border-radius: calc(var(--radius) * 0.9);
-  box-shadow: var(--shadow);
-  opacity: 0; transform: translateY(-8px) scale(0.98); transform-origin: top center;
+  border-top: var(--border-w) solid var(--border-c);
+  opacity: 0; transform: translateY(-10px) scale(0.985); transform-origin: top center;
   pointer-events: none;
-  transition: opacity 180ms ease, transform var(--morph);
+  transition: opacity 160ms var(--ease-in), transform 160ms var(--ease-in);
 }
-.island[data-phase='open'] .island__panel { opacity: 1; transform: none; pointer-events: auto; transition-delay: 40ms; }
-.island[data-phase='closing'] .island__panel { transition-duration: 110ms, var(--morph); }
+:root[data-edge='bottom'] .island__panel {
+  top: 0; bottom: var(--ph); border-top: 0; border-bottom: var(--border-w) solid var(--border-c);
+  transform: translateY(10px) scale(0.985); transform-origin: bottom center;
+}
+:root[data-edge='left'] .island__panel {
+  top: 0; left: var(--ph); border-top: 0; border-left: var(--border-w) solid var(--border-c);
+  transform: translateX(-10px) scale(0.985); transform-origin: left center;
+}
+:root[data-edge='right'] .island__panel {
+  top: 0; right: var(--ph); border-top: 0; border-right: var(--border-w) solid var(--border-c);
+  transform: translateX(10px) scale(0.985); transform-origin: right center;
+}
+.island[data-phase='open'] .island__panel {
+  opacity: 1; transform: none; pointer-events: auto;
+  transition: opacity 220ms var(--ease) 60ms, transform 340ms var(--ease-spring) 40ms;
+}
+/* Konten panel menyusul sedikit setelah bentuk (follow-through). */
+.island[data-phase='open'] .island__panel > * { animation: rise 320ms var(--ease) both; }
+.island[data-phase='open'] .island__panel > :nth-child(2) { animation-delay: 40ms; }
+.island[data-phase='open'] .island__panel > :nth-child(3) { animation-delay: 80ms; }
+@keyframes rise { from { opacity: 0; transform: translateY(6px); } }
 
 .ihead {
-  flex: none; height: 46px; display: flex; align-items: center; gap: 9px; padding: 0 8px 0 12px;
+  flex: none; height: 50px; display: flex; align-items: center; gap: 10px; padding: 0 10px 0 14px;
   cursor: grab;
 }
 .ihead:active { cursor: grabbing; }
 .ihead__icon {
-  display: grid; place-items: center; width: 26px; height: 26px; flex: none;
-  border-radius: calc(var(--radius) * 0.6); background: var(--accent-soft); color: var(--accent); font-size: 14px;
+  display: grid; place-items: center; width: 28px; height: 28px; flex: none;
+  border-radius: 9px; background: var(--accent-soft); color: var(--accent); font-size: 14px;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
 }
-.ihead__title { flex: 1; min-width: 0; font-weight: 650; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ihead__title { flex: 1; min-width: 0; font-weight: 650; font-size: 14px; letter-spacing: -0.005em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .ibtn {
-  display: grid; place-items: center; width: 28px; height: 28px; flex: none; padding: 0;
+  display: grid; place-items: center; width: 30px; height: 30px; flex: none; padding: 0;
   border: 0; border-radius: 99px; background: transparent; color: var(--text-dim);
-  transition: background var(--motion), color var(--motion), transform var(--motion);
+  transition: background var(--motion), color var(--motion), transform 120ms var(--ease);
 }
 .ibtn:hover { background: var(--surface-2); color: var(--text); }
-.ibtn:active { transform: scale(0.92); }
+.ibtn:active { transform: scale(0.9); }
 .ibtn[aria-pressed='true'] { background: var(--accent-soft); color: var(--accent); }
 .ibtn svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .ibtn[aria-pressed='true'] svg path:first-child { fill: currentColor; }
+/* Panah ciut mengarah ke sisi tempel. */
+:root[data-edge='bottom'] .ibtn--collapse svg { transform: rotate(180deg); }
+:root[data-edge='left'] .ibtn--collapse svg { transform: rotate(-90deg); }
+:root[data-edge='right'] .ibtn--collapse svg { transform: rotate(90deg); }
+
 
 /* ---------- Dock tab ---------- */
 .dockwrap { position: relative; flex: none; padding: 0 10px 8px; }
@@ -375,13 +451,44 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 .muted { color: var(--text-dim); }
 .err { color: var(--danger); }
 
+
+/* ---------- Kontrol bersama: switch & segmented ---------- */
+.switch {
+  -webkit-appearance: none; appearance: none; position: relative; flex: none; margin: 0;
+  width: 34px; height: 20px; border-radius: 99px; cursor: pointer;
+  background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--border-c);
+  transition: background 200ms var(--ease);
+}
+.switch::after {
+  content: ''; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 99px;
+  background: var(--text-dim); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  transition: transform 220ms var(--ease-spring), background 200ms var(--ease);
+}
+.switch:checked { background: var(--accent); }
+.switch:checked::after { transform: translateX(14px); background: var(--accent-text); }
+
+.seg {
+  position: relative; display: flex; gap: 2px; padding: 3px;
+  background: var(--surface); border-radius: 12px; box-shadow: inset 0 0 0 1px var(--border-c);
+}
+.seg > button {
+  flex: 1 1 0; min-width: 0; display: flex; align-items: center; justify-content: center; gap: 6px;
+  height: 30px; padding: 0 8px; border: 0; border-radius: 9px;
+  background: transparent; color: var(--text-dim); font-size: 12px; font-weight: 600;
+  transition: background var(--motion), color var(--motion), box-shadow var(--motion);
+}
+.seg > button:hover { color: var(--text); }
+.seg > button[aria-pressed='true'] {
+  background: var(--surface-2); color: var(--text);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25), inset 0 0 0 1px var(--border-c);
+}
+
 /* ---------- Polesan global ---------- */
-.btn { letter-spacing: 0.005em; box-shadow: 0 1px 0 rgba(255, 255, 255, 0.08) inset; }
-.btn--ghost { box-shadow: none; }
+.btn { letter-spacing: 0.005em; box-shadow: 0 1px 0 rgba(255, 255, 255, 0.08) inset; border-radius: 10px; }
+.btn--ghost { box-shadow: inset 0 0 0 1px var(--border-c); border-color: transparent; }
+.field { border-radius: 10px; }
 .dock__tab[aria-selected='true'] { text-shadow: none; }
-.ihead__icon { box-shadow: inset 0 0 0 1px var(--accent-soft); }
-.island__panel { background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.025), transparent 120px); }
 .progress { height: 5px; }
 .progress > i { background: linear-gradient(90deg, var(--accent), var(--accent-2)); transition: width 200ms ease-out; }
 .host { scrollbar-gutter: stable; }
-:where(button, [role='tab'], [role='option']):focus-visible { outline-offset: 2px; border-radius: inherit; }
+:where(button, [role='tab'], [role='option']):focus-visible { outline-offset: 2px; }

@@ -9,3 +9,4 @@ pub mod qr;
 pub mod spotify;
 pub mod sysmon;
 pub mod todo;
+pub mod volume;

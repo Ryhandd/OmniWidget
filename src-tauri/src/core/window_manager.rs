@@ -1,29 +1,34 @@
-//! Window manager: mode Pill/Expanded, snap top-center pada WORK AREA (taskbar/menu bar dikecualikan),
-//! posisi bebas, dan resize berjangkar-tengah. Matematika murni ada di `geometry.rs` (teruji).
-//! Mode ketiga, Deep Sleep, ada di `lifecycle.rs` (WebView dihancurkan).
+//! Window manager: mode Pill/Expanded yang selalu MENEMPEL di tengah salah satu sisi work area
+//! (atas/kanan/bawah/kiri; taskbar dikecualikan). Tidak ada posisi bebas: drag dilepas = pindah ke
+//! sisi terdekat. Gaya floating (berjarak dari tepi) atau anchored (rapat ke tepi).
+//! Matematika murni ada di `geometry.rs` (teruji). Mode ketiga, Deep Sleep, ada di `lifecycle.rs`.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
+use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, Monitor, PhysicalPosition, PhysicalSize, State, WebviewWindow};
 
-use crate::core::geometry::{self, Area, Settle};
+use crate::core::geometry::{self, Area, Edge};
 use crate::core::lifecycle;
-use crate::core::state::ShellState;
+use crate::core::state::{Layout, ShellState};
 
-pub const TOP_MARGIN_DIP: f64 = 8.0;
-pub const SNAP_RADIUS_DIP: f64 = 96.0;
+/// Jarak dari tepi layar untuk gaya floating island.
+pub const FLOAT_MARGIN_DIP: f64 = 10.0;
 const SETTLE_MS: u64 = 140;
-const SNAP_ANIM_MS: u64 = 140;
+const SNAP_ANIM_MS: u64 = 180;
 const FRAME_MS: u64 = 16;
 
-/// Baris island modul: tinggi tetap, lebar MENGIKUTI isi (diukur di UI) agar tidak makan tempat.
-pub const PILL_H_DIP: f64 = 36.0;
-pub const PILL_W_MIN_DIP: u32 = 160;
-pub const PILL_W_MAX_DIP: u32 = 900;
-pub const EXPANDED_DIP: (f64, f64) = (560.0, 590.0);
-/// Lebar baris island terakhir yang dilaporkan UI (DIP). Bertahan selama proses hidup, termasuk Deep Sleep.
-static PILL_W_DIP: AtomicU32 = AtomicU32::new(470);
+/// Ketebalan baris island: horizontal (atas/bawah) dan vertikal (kiri/kanan, perlu ruang untuk jam).
+pub const PILL_THICK_H_DIP: f64 = 38.0;
+pub const PILL_THICK_V_DIP: f64 = 46.0;
+pub const PILL_LEN_MIN_DIP: u32 = 120;
+pub const PILL_LEN_MAX_DIP: u32 = 900;
+pub const EXPANDED_H_DIP: (f64, f64) = (560.0, 600.0);
+pub const EXPANDED_V_DIP: (f64, f64) = (610.0, 560.0);
+/// Panjang baris island terakhir yang dilaporkan UI (DIP), per orientasi. Bertahan selama proses hidup.
+static PILL_LEN_H: AtomicU32 = AtomicU32::new(470);
+static PILL_LEN_V: AtomicU32 = AtomicU32::new(320);
 
 /// true selama gerakan berasal dari kode kita sendiri (agar tidak memicu snap lagi).
 static PROGRAMMATIC: AtomicBool = AtomicBool::new(false);
@@ -39,10 +44,13 @@ pub enum Mode {
 }
 
 impl Mode {
-    pub fn size_dip(self) -> (f64, f64) {
-        match self {
-            Mode::Pill => (PILL_W_DIP.load(Ordering::Relaxed) as f64, PILL_H_DIP),
-            Mode::Expanded => EXPANDED_DIP,
+    /// Ukuran jendela (DIP) untuk mode ini di sisi `edge`.
+    pub fn size_dip(self, edge: Edge) -> (f64, f64) {
+        match (self, edge.is_vertical()) {
+            (Mode::Pill, false) => (PILL_LEN_H.load(Ordering::Relaxed) as f64, PILL_THICK_H_DIP),
+            (Mode::Pill, true) => (PILL_THICK_V_DIP, PILL_LEN_V.load(Ordering::Relaxed) as f64),
+            (Mode::Expanded, false) => EXPANDED_H_DIP,
+            (Mode::Expanded, true) => EXPANDED_V_DIP,
         }
     }
     pub fn parse(s: &str) -> Option<Self> {
@@ -60,13 +68,11 @@ impl Mode {
     }
 }
 
-/// Di mana jendela ditempatkan saat ditampilkan.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Placement {
-    /// Selalu top-center (dipakai setelah bangun dari Deep Sleep dan saat reset).
-    TopCenter,
-    /// Pulihkan posisi bebas terakhir bila ada dan lock-snap mati; selain itu top-center.
-    RestoreFree,
+fn margin(st: &ShellState) -> f64 {
+    match st.layout() {
+        Layout::Floating => FLOAT_MARGIN_DIP,
+        Layout::Anchored => 0.0,
+    }
 }
 
 fn err<E: std::fmt::Display>(e: E) -> String {
@@ -138,15 +144,27 @@ fn animate_to(win: &WebviewWindow, tx: i32, ty: i32, ms: u64) -> Result<(), Stri
     Ok(())
 }
 
-pub fn snap_to_top_center(win: &WebviewWindow, anim_ms: u64) -> Result<(), String> {
-    let area = active_area(win)?;
+
+/// Tempatkan jendela (ukuran sekarang) di tengah sisi tersimpan pada monitor `area`.
+fn snap_in(win: &WebviewWindow, area: Area, anim_ms: u64) -> Result<(), String> {
+    let st = win.state::<ShellState>();
     let size = win.outer_size().map_err(err)?;
-    let (tx, ty) = geometry::top_center(area, size.width as i32, TOP_MARGIN_DIP);
-    win.state::<ShellState>().free_pos.lock().unwrap().take();
-    animate_to(win, tx, ty, anim_ms)
+    // Jendela yang belum pernah tampil bisa melaporkan ukuran 0 (Linux/GTK): pakai ukuran mode.
+    let wh = if size.width == 0 || size.height == 0 {
+        let (dw, dh) = st.mode.lock().unwrap().size_dip(st.edge());
+        ((dw * area.scale).round() as i32, (dh * area.scale).round() as i32)
+    } else {
+        (size.width as i32, size.height as i32)
+    };
+    let (x, y) = geometry::edge_anchor(area, st.edge(), wh.0, wh.1, margin(&st));
+    animate_to(win, x, y, anim_ms)
 }
 
-/// Dipanggil dari WindowEvent::Moved; di-debounce, lalu snap atau simpan posisi bebas.
+pub fn snap_to_edge(win: &WebviewWindow, anim_ms: u64) -> Result<(), String> {
+    snap_in(win, active_area(win)?, anim_ms)
+}
+
+/// Dipanggil dari WindowEvent::Moved; di-debounce, lalu tempel ke sisi terdekat.
 pub fn on_moved(win: &WebviewWindow) {
     if PROGRAMMATIC.load(Ordering::Relaxed) {
         return;
@@ -162,58 +180,46 @@ pub fn on_moved(win: &WebviewWindow) {
     });
 }
 
+/// Drag dilepas: sisi terdekat dari titik tengah jendela menjadi sisi baru (tersimpan).
 fn settle_after_drag(win: &WebviewWindow) -> Result<(), String> {
     let st = win.state::<ShellState>();
     st.touch();
     let area = active_area(win)?;
     let pos = win.outer_position().map_err(err)?;
     let size = win.outer_size().map_err(err)?;
-    let wh = (size.width as i32, size.height as i32);
-
-    match geometry::settle(area, (pos.x, pos.y), wh, st.lock_snap(), SNAP_RADIUS_DIP, TOP_MARGIN_DIP) {
-        Settle::Snap(x, y) => {
-            st.free_pos.lock().unwrap().take();
-            if (pos.x - x).abs() > 1 || (pos.y - y).abs() > 1 {
-                animate_to(win, x, y, SNAP_ANIM_MS)?;
-            }
-        }
-        Settle::Free(x, y) => {
-            *st.free_pos.lock().unwrap() = Some(geometry::to_relative(area, (x, y), wh));
-            if (x, y) != (pos.x, pos.y) {
-                animate_to(win, x, y, SNAP_ANIM_MS)?;
-            }
-        }
+    let (cx, cy) = (pos.x + size.width as i32 / 2, pos.y + size.height as i32 / 2);
+    let edge = geometry::nearest_edge(area, cx, cy);
+    if edge != st.edge() {
+        apply_dock(win, Some(edge), None)
+    } else {
+        snap_in(win, area, SNAP_ANIM_MS)
     }
-    Ok(())
 }
 
-/// Resolusi/DPI berubah: bila tidak sedang di posisi bebas, kembali ke top-center.
+/// Resolusi/DPI berubah: tempel ulang ke sisi tersimpan.
 pub fn on_display_changed(win: &WebviewWindow) {
-    let st = win.state::<ShellState>();
-    let free = st.free_pos.lock().unwrap().is_some() && !st.lock_snap();
-    let _ = if free { place(win, None, Placement::RestoreFree) } else { snap_to_top_center(win, 0) };
+    let _ = snap_to_edge(win, 0);
 }
 
-/// Ganti ukuran dengan menjaga titik tengah horizontal dan tepi atas (lalu clamp ke work area).
+/// Ganti ukuran sesuai mode & sisi, lalu tempel ke tengah sisi tersebut.
 pub fn set_mode(win: &WebviewWindow, mode: Mode) -> Result<(), String> {
+    let st = win.state::<ShellState>();
     let area = active_area(win)?;
-    let (dw, dh) = mode.size_dip();
+    let (dw, dh) = mode.size_dip(st.edge());
     let (nw, nh) = ((dw * area.scale).round() as i32, (dh * area.scale).round() as i32);
-    let pos = win.outer_position().map_err(err)?;
     let size = win.outer_size().map_err(err)?;
+    *st.mode.lock().unwrap() = mode;
+    st.touch();
     if size.width as i32 == nw && size.height as i32 == nh {
-        // Sudah berukuran benar (mis. hover berulang): cukup perbarui state, tanpa operasi jendela.
-        let st = win.state::<ShellState>();
-        *st.mode.lock().unwrap() = mode;
-        st.touch();
+        // Sudah berukuran benar (mis. hover berulang): tanpa operasi jendela.
         return Ok(());
     }
 
     PROGRAMMATIC.store(true, Ordering::Relaxed);
+    ANIM_GEN.fetch_add(1, Ordering::SeqCst); // batalkan animasi snap yang masih berjalan
     win.set_size(PhysicalSize::new(nw as u32, nh as u32)).map_err(err)?;
-    // OS/toolkit bisa menolak ukuran tertentu (mis. GTK memberi minimum): jangkar tengah dihitung dari
-    // ukuran yang BENAR-BENAR dipakai, bukan yang diminta, supaya pill tetap tepat di tengah.
-    // Di Linux/GTK resize asinkron: tunggu sebentar (maks ~60 ms) sampai ukuran baru terlihat.
+    // OS/toolkit bisa menolak ukuran tertentu (mis. GTK memberi minimum): jangkar dihitung dari ukuran
+    // yang BENAR-BENAR dipakai. Di Linux/GTK resize asinkron: tunggu sebentar (maks ~60 ms).
     let old = (size.width as i32, size.height as i32);
     let mut actual = old;
     for _ in 0..12 {
@@ -223,46 +229,45 @@ pub fn set_mode(win: &WebviewWindow, mode: Mode) -> Result<(), String> {
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    let (aw, ah) = actual;
-    let nx = geometry::anchored_x(area, pos.x, size.width as i32, aw);
-    let (nx, ny) = geometry::clamp_into(area, nx, pos.y, aw, ah);
-    win.set_position(PhysicalPosition::new(nx, ny)).map_err(err)?;
+    let (x, y) = geometry::edge_anchor(area, st.edge(), actual.0, actual.1, margin(&st));
+    win.set_position(PhysicalPosition::new(x, y)).map_err(err)?;
     release_programmatic_later();
-
-    let st = win.state::<ShellState>();
-    *st.mode.lock().unwrap() = mode;
-    st.touch();
     Ok(())
 }
 
-fn place(win: &WebviewWindow, area: Option<Area>, placement: Placement) -> Result<(), String> {
-    let area = match area {
-        Some(a) => a,
-        None => active_area(win)?,
-    };
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DockInfo {
+    pub edge: &'static str,
+    pub layout: &'static str,
+}
+
+pub fn dock_info(st: &ShellState) -> DockInfo {
+    DockInfo { edge: st.edge().as_str(), layout: st.layout().as_str() }
+}
+
+/// Ubah sisi dan/atau gaya, simpan, beri tahu UI, lalu ukur ulang + tempel.
+fn apply_dock(win: &WebviewWindow, edge: Option<Edge>, layout: Option<Layout>) -> Result<(), String> {
     let st = win.state::<ShellState>();
-    let size = win.outer_size().map_err(err)?;
-    // Jendela yang belum pernah tampil bisa melaporkan ukuran 0 (Linux/GTK): pakai ukuran mode yang diketahui.
-    let wh = if size.width == 0 || size.height == 0 {
-        let (dw, dh) = st.mode.lock().unwrap().size_dip();
-        ((dw * area.scale).round() as i32, (dh * area.scale).round() as i32)
-    } else {
-        (size.width as i32, size.height as i32)
-    };
-    let free = if placement == Placement::RestoreFree && !st.lock_snap() { *st.free_pos.lock().unwrap() } else { None };
-    let (x, y) = match free {
-        Some(rel) => geometry::from_relative(area, rel, wh),
-        None => {
-            st.free_pos.lock().unwrap().take();
-            geometry::top_center(area, wh.0, TOP_MARGIN_DIP)
-        }
-    };
-    animate_to(win, x, y, 0)
+    let storage = win.state::<crate::core::storage::Storage>();
+    if let Some(e) = edge {
+        st.set_edge(&storage, e);
+    }
+    if let Some(l) = layout {
+        st.set_layout(&storage, l);
+    }
+    let _ = win.emit("shell://dock", dock_info(&st));
+    let mode = *st.mode.lock().unwrap();
+    set_mode(win, mode)?;
+    snap_to_edge(win, SNAP_ANIM_MS)
 }
 
 /// Tampilkan di monitor tempat kursor berada (hotkey/tray), lalu fokus.
-pub fn show(win: &WebviewWindow, placement: Placement) {
-    let _ = place(win, cursor_area(win.app_handle()), placement);
+pub fn show(win: &WebviewWindow) {
+    let area = cursor_area(win.app_handle()).map(Ok).unwrap_or_else(|| active_area(win));
+    if let Ok(a) = area {
+        let _ = snap_in(win, a, 0);
+    }
     let _ = win.show();
     let _ = win.set_focus();
     win.state::<ShellState>().touch();
@@ -270,12 +275,12 @@ pub fn show(win: &WebviewWindow, placement: Placement) {
 
 pub fn toggle(app: &AppHandle) {
     match app.get_webview_window(lifecycle::MAIN) {
-        None => lifecycle::wake(app), // Deep Sleep: bangun lalu Pill di top-center
+        None => lifecycle::wake(app), // Deep Sleep: bangun lalu Pill di sisi tersimpan
         Some(w) => {
             if w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false) {
                 let _ = w.hide();
             } else {
-                show(&w, Placement::RestoreFree);
+                show(&w);
                 // Dipanggil lewat hotkey/tray (keyboard): UI langsung membuka panel & menahannya sampai blur/Esc.
                 let _ = w.emit("shell://summon", ());
             }
@@ -283,22 +288,33 @@ pub fn toggle(app: &AppHandle) {
     }
 }
 
-/// `width` (DIP, opsional) = lebar pill hasil ukur isi di UI; diabaikan untuk Expanded.
 /// Instance kedua dijalankan (klik ikon lagi): munculkan widget, bangunkan bila Deep Sleep.
 pub fn toggle_show(app: &AppHandle) {
     match app.get_webview_window(lifecycle::MAIN) {
         None => lifecycle::wake(app),
-        Some(w) => show(&w, Placement::RestoreFree),
+        Some(w) => show(&w),
     }
 }
 
-/// async: berjalan di luar main thread, jadi menunggu resize (lihat `set_mode`) tidak menahan event loop.
+/// `width` (DIP, opsional) = panjang baris island hasil ukur di UI; `vertical` = diukur pada
+/// orientasi kiri/kanan. Diabaikan untuk Expanded. async: menunggu resize tidak menahan event loop.
 #[tauri::command]
-pub async fn window_set_mode(window: WebviewWindow, mode: String, width: Option<f64>) -> Result<(), String> {
+pub async fn window_set_mode(
+    window: WebviewWindow,
+    mode: String,
+    width: Option<f64>,
+    vertical: Option<bool>,
+) -> Result<(), String> {
     let m = Mode::parse(&mode).ok_or("Mode tidak dikenal")?;
     if let (Mode::Pill, Some(w)) = (m, width) {
         if w.is_finite() {
-            PILL_W_DIP.store((w.ceil() as u32).clamp(PILL_W_MIN_DIP, PILL_W_MAX_DIP), Ordering::Relaxed);
+            let len = (w.ceil() as u32).clamp(PILL_LEN_MIN_DIP, PILL_LEN_MAX_DIP);
+            let vertical = vertical.unwrap_or(false);
+            (if vertical { &PILL_LEN_V } else { &PILL_LEN_H }).store(len, Ordering::Relaxed);
+            // Ukuran dari orientasi lama (UI belum sempat menata ulang): simpan, tapi jangan dipakai sekarang.
+            if vertical != window.state::<ShellState>().edge().is_vertical() {
+                return Ok(());
+            }
         }
     }
     set_mode(&window, m)
@@ -317,18 +333,19 @@ pub fn window_cursor_inside(window: WebviewWindow) -> bool {
 
 #[tauri::command]
 pub fn window_snap(window: WebviewWindow) -> Result<(), String> {
-    snap_to_top_center(&window, SNAP_ANIM_MS)
+    snap_to_edge(&window, SNAP_ANIM_MS)
 }
 
 #[tauri::command]
-pub fn window_set_lock_snap(
-    window: WebviewWindow,
-    state: State<'_, ShellState>,
-    storage: State<'_, crate::core::storage::Storage>,
-    locked: bool,
-) {
-    state.set_lock_snap(&storage, locked);
-    if locked {
-        let _ = snap_to_top_center(&window, SNAP_ANIM_MS); // langsung patuhi lock
-    }
+pub fn window_get_dock(state: State<'_, ShellState>) -> DockInfo {
+    dock_info(&state)
+}
+
+/// Pilih sisi (`top`/`right`/`bottom`/`left`) dan/atau gaya (`floating`/`anchored`).
+#[tauri::command]
+pub async fn window_set_dock(window: WebviewWindow, edge: Option<String>, layout: Option<String>) -> Result<DockInfo, String> {
+    let edge = edge.map(|e| Edge::parse(&e).ok_or("Sisi tidak dikenal")).transpose()?;
+    let layout = layout.map(|l| Layout::parse(&l).ok_or("Gaya tidak dikenal")).transpose()?;
+    apply_dock(&window, edge, layout)?;
+    Ok(dock_info(&window.state::<ShellState>()))
 }

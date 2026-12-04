@@ -28,7 +28,7 @@ export function Header({ icon, title, pinned, onPin, onCollapse }: HeaderProps) 
           <path d="M5 11l-2.5 2.5" />
         </svg>
       </button>
-      <button type="button" class="ibtn" aria-label="Ciutkan" title="Ciutkan (Esc)" onClick={onCollapse}>
+      <button type="button" class="ibtn ibtn--collapse" aria-label="Ciutkan" title="Ciutkan (Esc)" onClick={onCollapse}>
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 10l4.5-4.5 4.5 4.5" /></svg>
       </button>
     </div>

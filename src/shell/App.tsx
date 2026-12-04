@@ -5,13 +5,15 @@ import { bridge } from '../core/bridge';
 import { islandHold } from '../core/hold';
 import { startNowPlaying } from '../core/nowplaying';
 import { MODULES } from '../core/registry';
+import { getDock, isVertical, useDock } from '../core/dock';
 import { Header } from './Handle';
 import { IslandBar } from './IslandBar';
 import { ModuleHost } from './ModuleHost';
 import { MiniPlayer } from './MiniPlayer';
 
 /**
- * Shell bergaya Dynamic Island: baris island modul di top-center. Saat ciut hanya deretan island
+ * Shell bergaya Dynamic Island: baris island modul menempel di tengah salah satu sisi layar
+ * (atas/kanan/bawah/kiri, lihat core/dock.ts). Saat ciut hanya deretan island
  * yang terlihat; hover salah satu island membuka panel modul itu, klik menyimpan pilihannya.
  * Urutan selalu: jendela membesar dulu -> CSS memekarkan clip-path; saat ciut,
  * CSS menyusut dulu -> baru jendela mengecil. Jadi tidak ada area transparan yang tertinggal.
@@ -25,7 +27,7 @@ const HOVER_OPEN_MS = 160; // hover-intent: lewat sekilas tidak membuka
 const LEAVE_CLOSE_MS = 420;
 const BLUR_CLOSE_MS = 160;
 const SAFETY_MS = 1500; // pengaman bila pointerleave terlewat
-const PILL_W = { min: 160, max: 900 };
+const PILL_W = { min: 120, max: 900 };
 const morphMs = () => (matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 300);
 
 const PIN_KEY = 'omniwidget.pin';
@@ -72,6 +74,11 @@ export function App() {
   const pinnedRef = useRef(pinned);
   pinnedRef.current = pinned;
 
+  const dock = useDock();
+  const vertical = isVertical(dock.edge);
+  const verticalRef = useRef(vertical);
+  verticalRef.current = vertical;
+
   const [pw, setPw] = useState(470);
   const pwRef = useRef(470);
   const pillRef = useRef<HTMLDivElement>(null);
@@ -113,7 +120,7 @@ export function App() {
       // Fase pill dulu (clip langsung berbentuk baris island, tanpa transisi), baru jendela mengecil.
       setPhase('pill');
       setPreview(null);
-      bridge.invoke('window_set_mode', { mode: 'pill', width: pwRef.current }).catch(() => {});
+      bridge.invoke('window_set_mode', { mode: 'pill', width: pwRef.current, vertical: verticalRef.current }).catch(() => {});
     }, morphMs());
   }, []);
 
@@ -255,18 +262,35 @@ export function App() {
     if (!el) return;
     let t: number | undefined;
     const ro = new ResizeObserver(() => {
-      const w = Math.min(PILL_W.max, Math.max(PILL_W.min, Math.ceil(el.getBoundingClientRect().width)));
+      // Kiri/kanan: baris berdiri vertikal, jadi yang diukur tingginya.
+      const r = el.getBoundingClientRect();
+      const len = isVertical(getDock().edge) ? r.height : r.width;
+      const w = Math.min(PILL_W.max, Math.max(PILL_W.min, Math.ceil(len)));
       if (Math.abs(w - pwRef.current) < 2) return;
       pwRef.current = w;
       setPw(w);
       clearTimeout(t);
       t = window.setTimeout(() => {
-        if (phaseRef.current === 'pill') bridge.invoke('window_set_mode', { mode: 'pill', width: pwRef.current }).catch(() => {});
+        if (phaseRef.current === 'pill') bridge.invoke('window_set_mode', { mode: 'pill', width: pwRef.current, vertical: verticalRef.current }).catch(() => {});
       }, 60);
     });
     ro.observe(el);
     return () => { ro.disconnect(); clearTimeout(t); };
   }, []);
+
+  // Pindah sisi/orientasi: laporkan ulang panjang baris pada orientasi baru (Rust menyimpan per orientasi).
+  useEffect(() => {
+    const el = pillRef.current;
+    if (!el) return;
+    const id = requestAnimationFrame(() => {
+      const r = el.getBoundingClientRect();
+      const len = Math.min(PILL_W.max, Math.max(PILL_W.min, Math.ceil(vertical ? r.height : r.width)));
+      pwRef.current = len;
+      setPw(len);
+      if (phaseRef.current === 'pill') bridge.invoke('window_set_mode', { mode: 'pill', width: len, vertical }).catch(() => {});
+    });
+    return () => cancelAnimationFrame(id);
+  }, [dock.edge]);
 
   const togglePin = () => setPinned((v) => { write(PIN_KEY, v ? '0' : '1'); return !v; });
 
@@ -301,6 +325,7 @@ export function App() {
           shown={shown}
           live
           compact={phase === 'pill'}
+          vertical={vertical}
           behavior={islandBehavior}
           measureRef={pillRef}
           onHover={hover}

@@ -25,9 +25,9 @@ pub fn init(app: &AppHandle) -> tauri::Result<()> {
             "show" => lifecycle::wake(app),
             "reset" => match app.get_webview_window(lifecycle::MAIN) {
                 Some(w) => {
-                    let _ = window_manager::snap_to_top_center(&w, 140);
+                    let _ = window_manager::snap_to_edge(&w, 140);
                 }
-                None => lifecycle::wake(app), // bangun selalu top-center
+                None => lifecycle::wake(app), // bangun di sisi tersimpan
             },
             "sleep" => {
                 if !lifecycle::enter_deep_sleep(app) {

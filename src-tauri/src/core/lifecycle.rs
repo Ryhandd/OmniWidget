@@ -11,7 +11,7 @@ use tauri::{AppHandle, Manager, State, WebviewWindow, WebviewWindowBuilder};
 
 use crate::core::state::ShellState;
 use crate::core::storage::Storage;
-use crate::core::window_manager::{self, Mode, Placement};
+use crate::core::window_manager::{self, Mode};
 use crate::core::tray;
 
 pub const MAIN: &str = "main";
@@ -39,7 +39,7 @@ pub fn is_asleep(app: &AppHandle) -> bool {
     app.state::<ShellState>().asleep.load(Ordering::SeqCst)
 }
 
-/// Hancurkan WebView. State (tema di localStorage, free_pos, pengaturan) tetap terjaga.
+/// Hancurkan WebView. State (tema di localStorage, sisi tempel, pengaturan) tetap terjaga.
 ///
 /// Mengembalikan `false` bila DITOLAK karena ada pekerjaan latar (mis. konversi) yang masih butuh
 /// WebView; `true` bila sudah/akan tidur. Pemeriksaan ada di sini (bukan hanya di idle watcher) agar
@@ -85,10 +85,9 @@ pub fn wake(app: &AppHandle) {
         let was_asleep = st.asleep.swap(false, Ordering::SeqCst);
         if was_asleep {
             *st.mode.lock().unwrap() = Mode::Pill;
-            st.free_pos.lock().unwrap().take();
             tray::set_sleeping(&app, false);
         }
-        window_manager::show(&win, if was_asleep { Placement::TopCenter } else { Placement::RestoreFree });
+        window_manager::show(&win);
         st.wake_watcher();
     });
 }
@@ -139,7 +138,8 @@ pub fn spawn_idle_watcher(app: AppHandle) {
 #[serde(rename_all = "camelCase")]
 pub struct ShellSnapshot {
     mode: &'static str,
-    lock_snap: bool,
+    edge: &'static str,
+    layout: &'static str,
     sleep_after_min: u64,
     island_behavior: String,
     island_saved: bool,
@@ -155,7 +155,8 @@ pub fn shell_activity(state: State<'_, ShellState>) {
 pub fn shell_get_state(state: State<'_, ShellState>) -> ShellSnapshot {
     ShellSnapshot {
         mode: state.mode.lock().unwrap().as_str(),
-        lock_snap: state.lock_snap(),
+        edge: state.edge().as_str(),
+        layout: state.layout().as_str(),
         sleep_after_min: state.sleep_after_secs.load(Ordering::Relaxed) / 60,
         island_behavior: state.island_behavior(),
         island_saved: state.island_saved(),

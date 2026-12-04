@@ -106,7 +106,7 @@ pub fn run() {
                 e
             })?;
             app.manage(storage);
-            // Pengaturan shell (sleep, lock snap, island) dari kv.
+            // Pengaturan shell (sleep, sisi tempel, gaya, island) dari kv.
             app.state::<ShellState>().load_persisted(&app.state::<Storage>());
             // Satu timer untuk reminder & Pomodoro (TDD 4.3/4.4).
             app.manage(crate::core::scheduler::Scheduler::new());
@@ -130,14 +130,15 @@ pub fn run() {
             register_hotkey(app.handle());
             // Jendela dibuat tersembunyi (tauri.conf.json): posisikan dulu, baru tampil -> tanpa kedip.
             if let Some(w) = app.get_webview_window(lifecycle::MAIN) {
-                window_manager::show(&w, window_manager::Placement::TopCenter);
+                window_manager::show(&w);
             }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             window_manager::window_set_mode,
             window_manager::window_snap,
-            window_manager::window_set_lock_snap,
+            window_manager::window_get_dock,
+            window_manager::window_set_dock,
             window_manager::window_cursor_inside,
             lifecycle::shell_activity,
             lifecycle::shell_get_state,
@@ -195,6 +196,9 @@ pub fn run() {
             crate::plugins::pomodoro::pomo_set_config,
             crate::plugins::brightness::brightness_get,
             crate::plugins::brightness::brightness_set,
+            crate::plugins::volume::system_volume_get,
+            crate::plugins::volume::system_volume_set,
+            crate::plugins::volume::system_volume_mute,
             crate::plugins::capture::capture_start,
             crate::plugins::capture::capture_patch,
             crate::plugins::capture::capture_pick,

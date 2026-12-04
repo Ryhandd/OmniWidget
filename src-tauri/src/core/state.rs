@@ -1,5 +1,5 @@
 //! State shell bersama (sumber kebenaran di Rust). WebView hanyalah view yang boleh dibuang:
-//! mode, posisi bebas, dan pengaturan sleep tetap hidup di sini saat Deep Sleep.
+//! mode, sisi tempel (dock), dan pengaturan sleep tetap hidup di sini saat Deep Sleep.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -8,12 +8,14 @@ use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager};
 
+use crate::core::geometry::Edge;
 use crate::core::storage::Storage;
 use crate::core::window_manager::Mode;
 
 // Kunci kv untuk pengaturan shell yang harus bertahan setelah restart.
 const KEY_SLEEP_SECS: &str = "shell.sleep_after_secs";
-const KEY_LOCK_SNAP: &str = "shell.lock_snap";
+const KEY_EDGE: &str = "shell.dock_edge";
+const KEY_LAYOUT: &str = "shell.dock_layout";
 const KEY_ISLAND: &str = "shell.island_behavior";
 
 /// Default: Deep Sleep otomatis nonaktif (0 = nonaktif) agar widget tidak hilang sendiri.
@@ -22,9 +24,10 @@ pub const DEFAULT_SLEEP_SECS: u64 = 0;
 
 pub struct ShellState {
     pub mode: Mutex<Mode>,
-    /// Posisi bebas sebagai rasio 0..1 dari ruang gerak work area; None = top-center.
-    pub free_pos: Mutex<Option<(f64, f64)>>,
-    pub lock_snap: AtomicBool,
+    /// Sisi layar tempat widget menempel (atas/kanan/bawah/kiri). Tidak ada posisi bebas.
+    edge: Mutex<Edge>,
+    /// Gaya tampilan: floating island (berjarak dari tepi) atau anchored (menempel rapat ke tepi).
+    layout: Mutex<Layout>,
     pub sleep_after_secs: AtomicU64,
     pub asleep: AtomicBool,
     /// Jumlah pekerjaan latar yang membutuhkan WebView tetap hidup (mis. konversi). > 0 = jangan tidur.
@@ -41,8 +44,8 @@ impl ShellState {
     pub fn new() -> Self {
         Self {
             mode: Mutex::new(Mode::Pill),
-            free_pos: Mutex::new(None),
-            lock_snap: AtomicBool::new(false),
+            edge: Mutex::new(Edge::Top),
+            layout: Mutex::new(Layout::Floating),
             sleep_after_secs: AtomicU64::new(DEFAULT_SLEEP_SECS),
             asleep: AtomicBool::new(false),
             holds: AtomicUsize::new(0),
@@ -98,8 +101,11 @@ impl ShellState {
         if let Some(v) = get(KEY_SLEEP_SECS).and_then(|v| v.parse::<u64>().ok()) {
             self.sleep_after_secs.store(v.min(24 * 3600), Ordering::Relaxed);
         }
-        if let Some(v) = get(KEY_LOCK_SNAP) {
-            self.lock_snap.store(v == "1", Ordering::Relaxed);
+        if let Some(e) = get(KEY_EDGE).and_then(|v| Edge::parse(&v)) {
+            *self.edge.lock().unwrap() = e;
+        }
+        if let Some(l) = get(KEY_LAYOUT).and_then(|v| Layout::parse(&v)) {
+            *self.layout.lock().unwrap() = l;
         }
         if let Some(v) = get(KEY_ISLAND).filter(|v| v == Self::ISLAND_AUTO_OPEN || v == Self::ISLAND_HOVER_ONLY) {
             *self.island_open_behavior.lock().unwrap() = v;
@@ -112,13 +118,22 @@ impl ShellState {
         save(storage, KEY_SLEEP_SECS, &secs.to_string());
     }
 
-    pub fn set_lock_snap(&self, storage: &Storage, locked: bool) {
-        self.lock_snap.store(locked, Ordering::Relaxed);
-        save(storage, KEY_LOCK_SNAP, if locked { "1" } else { "0" });
+    pub fn edge(&self) -> Edge {
+        *self.edge.lock().unwrap()
     }
 
-    pub fn lock_snap(&self) -> bool {
-        self.lock_snap.load(Ordering::Relaxed)
+    pub fn layout(&self) -> Layout {
+        *self.layout.lock().unwrap()
+    }
+
+    pub fn set_edge(&self, storage: &Storage, e: Edge) {
+        *self.edge.lock().unwrap() = e;
+        save(storage, KEY_EDGE, e.as_str());
+    }
+
+    pub fn set_layout(&self, storage: &Storage, l: Layout) {
+        *self.layout.lock().unwrap() = l;
+        save(storage, KEY_LAYOUT, l.as_str());
     }
 
     pub fn island_behavior(&self) -> String {
@@ -141,6 +156,30 @@ impl ShellState {
     /// sampai kursor ditaruh ke atas widget, baru island modul muncul.
     pub const ISLAND_AUTO_OPEN: &str = "island_auto_open";
     pub const ISLAND_HOVER_ONLY: &str = "island_hover_only";
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layout {
+    /// Pulau mengambang dengan jarak dari tepi layar dan sudut membulat penuh.
+    Floating,
+    /// Menempel rapat ke tepi layar; sudut yang menyentuh tepi dibuat siku.
+    Anchored,
+}
+
+impl Layout {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "floating" => Some(Layout::Floating),
+            "anchored" => Some(Layout::Anchored),
+            _ => None,
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Layout::Floating => "floating",
+            Layout::Anchored => "anchored",
+        }
+    }
 }
 
 /// Gagal simpan tidak fatal: nilai tetap berlaku untuk sesi ini.
@@ -205,18 +244,25 @@ mod tests {
         let storage = Storage::open_in_memory().unwrap();
         let st = ShellState::new();
         st.set_sleep_after_secs(&storage, 600);
-        st.set_lock_snap(&storage, true);
+        st.set_edge(&storage, Edge::Left);
+        st.set_layout(&storage, Layout::Anchored);
         st.set_island_behavior(&storage, ShellState::ISLAND_AUTO_OPEN);
 
         let st2 = ShellState::new();
         st2.load_persisted(&storage);
         assert_eq!(st2.sleep_after_secs.load(Ordering::Relaxed), 600);
-        assert!(st2.lock_snap());
+        assert_eq!(st2.edge(), Edge::Left);
+        assert_eq!(st2.layout(), Layout::Anchored);
         assert_eq!(st2.island_behavior(), ShellState::ISLAND_AUTO_OPEN);
 
         storage.set(KEY_ISLAND, "ngawur").unwrap();
         let st3 = ShellState::new();
         st3.load_persisted(&storage);
         assert_eq!(st3.island_behavior(), ShellState::ISLAND_HOVER_ONLY, "nilai tak dikenal diabaikan");
+
+        storage.set(KEY_EDGE, "diagonal").unwrap();
+        let st4 = ShellState::new();
+        st4.load_persisted(&storage);
+        assert_eq!(st4.edge(), Edge::Top, "sisi tak dikenal kembali ke default");
     }
 }

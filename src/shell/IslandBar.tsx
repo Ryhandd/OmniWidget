@@ -43,19 +43,21 @@ type Props = {
   onOpen: () => void;
   /** 'auto' = semua island modul selalu tampil; 'hover' = saat ciut hanya jam sampai kursor di atas widget. */
   behavior: 'auto' | 'hover';
+  /** Menempel di sisi kiri/kanan: baris vertikal, tanpa judul lagu (tidak muat). */
+  vertical?: boolean;
 };
 
 /**
  * Deretan island modul di atas layar. Saat ciut hanya ikon yang terlihat; mengarahkan kursor ke
  * salah satu island membuka panel modul tersebut. Klik menyimpan pilihan ke localStorage.
  */
-export function IslandBar({ active, shown, live, compact, behavior, measureRef, onHover, onSelect, onOpen }: Props) {
+export function IslandBar({ active, shown, live, compact, behavior, vertical = false, measureRef, onHover, onSelect, onOpen }: Props) {
   const time = useClock(live);
   const items = useIndicators();
   const np = useNowPlaying();
   const playing = np.snap?.available && np.snap.title ? np.snap : null;
   // Saat ciut, lagu yang diputar mengambil alih baris: hanya jam + lagu.
-  const tight = compact && !!playing;
+  const tight = compact && !!playing && !vertical;
 
   const liveOf = (id: string) => items.find((i) => i.tab === id || i.id === id);
   const badge = (id: string) => !!liveOf(id) || (id === 'music' && !!playing);
@@ -72,6 +74,7 @@ export function IslandBar({ active, shown, live, compact, behavior, measureRef, 
       class={`islebar${tight ? ' islebar--tight' : ''}`}
       role="tablist"
       aria-label="Modul OmniWidget"
+      aria-orientation={vertical ? 'vertical' : 'horizontal'}
       onPointerEnter={() => setHovered(true)}
       onPointerLeave={() => setHovered(false)}
     >
@@ -83,7 +86,14 @@ export function IslandBar({ active, shown, live, compact, behavior, measureRef, 
         onClick={onOpen}
       >
         <i class={`isle__dot${items.length || playing ? ' is-live' : ''}`} data-tauri-drag-region aria-hidden="true" />
-        <span class="isle__time" data-tauri-drag-region>{time}</span>
+        {vertical ? (
+          // Kolom sempit: jam & menit ditumpuk, tanpa AM/PM.
+          <span class="isle__time isle__time--stack" data-tauri-drag-region>
+            {(time.match(/\d+/g) ?? [time]).slice(0, 2).map((p, i) => <b key={i} data-tauri-drag-region>{p.padStart(2, '0')}</b>)}
+          </span>
+        ) : (
+          <span class="isle__time" data-tauri-drag-region>{time}</span>
+        )}
         {playing && (
           <span
             class="isle__eq"

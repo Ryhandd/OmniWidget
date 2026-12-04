@@ -1,4 +1,4 @@
-//! Geometri murni (tanpa Tauri) untuk snapping, clamp, dan resize berjangkar-tengah.
+//! Geometri murni (tanpa Tauri) untuk menempelkan widget ke salah satu dari empat sisi layar.
 //! Semua nilai dalam piksel fisik; konstanta DIP dikalikan `Area::scale` monitor tujuan.
 //! Dipisah agar bisa diuji dengan `cargo test` tanpa membuka jendela.
 
@@ -11,20 +11,60 @@ pub struct Area {
     pub scale: f64,
 }
 
-/// Hasil keputusan setelah drag selesai.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Settle {
-    /// Dalam radius magnet (atau lock aktif): tempel ke top-center. Posisi bebas dihapus.
-    Snap(i32, i32),
-    /// Di luar radius: posisi bebas, sudah di-clamp ke dalam area. Simpan sebagai rasio.
-    Free(i32, i32),
+/// Sisi layar tempat widget menempel. Tidak ada posisi bebas: selalu di tengah salah satu sisi.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edge {
+    Top,
+    Right,
+    Bottom,
+    Left,
 }
 
-/// Titik snap default: tengah horizontal work area, `margin_dip` dari tepi atas.
-pub fn top_center(area: Area, win_w: i32, margin_dip: f64) -> (i32, i32) {
-    let x = area.x + (area.w - win_w) / 2;
-    let y = area.y + (margin_dip * area.scale).round() as i32;
-    (x, y)
+impl Edge {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "top" => Some(Edge::Top),
+            "right" => Some(Edge::Right),
+            "bottom" => Some(Edge::Bottom),
+            "left" => Some(Edge::Left),
+            _ => None,
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Edge::Top => "top",
+            Edge::Right => "right",
+            Edge::Bottom => "bottom",
+            Edge::Left => "left",
+        }
+    }
+    /// Kiri/kanan: baris island berdiri vertikal.
+    pub fn is_vertical(self) -> bool {
+        matches!(self, Edge::Left | Edge::Right)
+    }
+}
+
+/// Posisi jendela berukuran `w`x`h` di tengah sisi `edge`, berjarak `margin_dip` dari tepi.
+pub fn edge_anchor(area: Area, edge: Edge, w: i32, h: i32, margin_dip: f64) -> (i32, i32) {
+    let m = (margin_dip * area.scale).round() as i32;
+    let cx = area.x + (area.w - w) / 2;
+    let cy = area.y + (area.h - h) / 2;
+    let (x, y) = match edge {
+        Edge::Top => (cx, area.y + m),
+        Edge::Bottom => (cx, area.y + area.h - h - m),
+        Edge::Left => (area.x + m, cy),
+        Edge::Right => (area.x + area.w - w - m, cy),
+    };
+    clamp_into(area, x, y, w, h)
+}
+
+/// Sisi terdekat dari titik (cx, cy), dinormalisasi terhadap ukuran area agar layar lebar
+/// tidak membuat kiri/kanan "terlalu jauh" dibanding atas/bawah.
+pub fn nearest_edge(area: Area, cx: i32, cy: i32) -> Edge {
+    let fx = ((cx - area.x) as f64 / area.w.max(1) as f64).clamp(0.0, 1.0);
+    let fy = ((cy - area.y) as f64 / area.h.max(1) as f64).clamp(0.0, 1.0);
+    let cands = [(fy, Edge::Top), (1.0 - fx, Edge::Right), (1.0 - fy, Edge::Bottom), (fx, Edge::Left)];
+    cands.iter().copied().fold((f64::MAX, Edge::Top), |best, c| if c.0 < best.0 { c } else { best }).1
 }
 
 /// Jaga jendela tetap di dalam area. Jika jendela lebih besar dari area, tempel ke sisi kiri/atas.
@@ -32,47 +72,6 @@ pub fn clamp_into(area: Area, x: i32, y: i32, w: i32, h: i32) -> (i32, i32) {
     let max_x = (area.x + area.w - w).max(area.x);
     let max_y = (area.y + area.h - h).max(area.y);
     (x.clamp(area.x, max_x), y.clamp(area.y, max_y))
-}
-
-/// Posisi X baru saat lebar berubah, mempertahankan titik tengah horizontal lalu di-clamp.
-pub fn anchored_x(area: Area, old_x: i32, old_w: i32, new_w: i32) -> i32 {
-    let x = old_x + (old_w - new_w) / 2;
-    x.clamp(area.x, (area.x + area.w - new_w).max(area.x))
-}
-
-/// Putuskan snap vs posisi bebas setelah drag selesai.
-pub fn settle(
-    area: Area,
-    pos: (i32, i32),
-    size: (i32, i32),
-    lock_snap: bool,
-    radius_dip: f64,
-    margin_dip: f64,
-) -> Settle {
-    let (tx, ty) = top_center(area, size.0, margin_dip);
-    let dist = (((pos.0 - tx) as f64).powi(2) + ((pos.1 - ty) as f64).powi(2)).sqrt();
-    if lock_snap || dist <= radius_dip * area.scale {
-        Settle::Snap(tx, ty)
-    } else {
-        let (cx, cy) = clamp_into(area, pos.0, pos.1, size.0, size.1);
-        Settle::Free(cx, cy)
-    }
-}
-
-/// Posisi → rasio 0..1 dari ruang gerak (area dikurangi ukuran jendela). Tahan terhadap perubahan resolusi.
-pub fn to_relative(area: Area, pos: (i32, i32), size: (i32, i32)) -> (f64, f64) {
-    let span_x = (area.w - size.0).max(1) as f64;
-    let span_y = (area.h - size.1).max(1) as f64;
-    (
-        ((pos.0 - area.x) as f64 / span_x).clamp(0.0, 1.0),
-        ((pos.1 - area.y) as f64 / span_y).clamp(0.0, 1.0),
-    )
-}
-
-pub fn from_relative(area: Area, rel: (f64, f64), size: (i32, i32)) -> (i32, i32) {
-    let span_x = (area.w - size.0).max(0) as f64;
-    let span_y = (area.h - size.1).max(0) as f64;
-    (area.x + (rel.0 * span_x).round() as i32, area.y + (rel.1 * span_y).round() as i32)
 }
 
 /// Area yang memuat titik (cx, cy); bila di celah antar monitor, yang terdekat.
@@ -102,8 +101,8 @@ mod tests {
 
     #[test]
     fn top_center_uses_work_area_not_full_screen() {
-        let (x_work, y) = top_center(WORK_LEFT_BAR, 280, 8.0);
-        let (x_full, _) = top_center(FULL, 280, 8.0);
+        let (x_work, y) = edge_anchor(WORK_LEFT_BAR, Edge::Top, 280, 36, 8.0);
+        let (x_full, _) = edge_anchor(FULL, Edge::Top, 280, 36, 8.0);
         assert_eq!(x_work, 48 + (1872 - 280) / 2); // 844
         assert_eq!(x_full, 820);
         assert_ne!(x_work, x_full);
@@ -113,53 +112,42 @@ mod tests {
     #[test]
     fn margin_scales_with_dpi() {
         let a = Area { scale: 1.5, ..FULL };
-        assert_eq!(top_center(a, 280, 8.0).1, 12);
+        assert_eq!(edge_anchor(a, Edge::Top, 280, 36, 8.0).1, 12);
     }
 
     #[test]
-    fn settle_snaps_inside_radius_and_frees_outside() {
-        let (tx, ty) = top_center(FULL, 280, 8.0);
-        assert_eq!(settle(FULL, (tx + 60, ty + 40), (280, 36), false, 96.0, 8.0), Settle::Snap(tx, ty));
-        assert_eq!(settle(FULL, (tx + 400, ty + 300), (280, 36), false, 96.0, 8.0), Settle::Free(tx + 400, ty + 300));
+    fn edge_anchor_centers_on_each_side() {
+        assert_eq!(edge_anchor(FULL, Edge::Top, 280, 36, 8.0), ((1920 - 280) / 2, 8));
+        assert_eq!(edge_anchor(FULL, Edge::Bottom, 280, 36, 8.0), ((1920 - 280) / 2, 1080 - 36 - 8));
+        assert_eq!(edge_anchor(FULL, Edge::Left, 44, 300, 0.0), (0, (1080 - 300) / 2));
+        assert_eq!(edge_anchor(FULL, Edge::Right, 44, 300, 10.0), (1920 - 44 - 10, (1080 - 300) / 2));
+        // Taskbar kiri: sisi kiri menempel ke work area, bukan ke layar penuh.
+        assert_eq!(edge_anchor(WORK_LEFT_BAR, Edge::Left, 44, 300, 0.0).0, 48);
     }
 
     #[test]
-    fn lock_always_snaps() {
-        let (tx, ty) = top_center(FULL, 280, 8.0);
-        assert_eq!(settle(FULL, (5, 900), (280, 36), true, 96.0, 8.0), Settle::Snap(tx, ty));
+    fn edge_anchor_stays_inside_small_area() {
+        let small = Area { x: 0, y: 0, w: 400, h: 300, scale: 1.0 };
+        let (x, y) = edge_anchor(small, Edge::Bottom, 560, 590, 8.0);
+        assert_eq!((x, y), (0, 0));
     }
 
     #[test]
-    fn free_position_is_clamped_inside_area() {
-        match settle(FULL, (-500, 5000), (280, 36), false, 96.0, 8.0) {
-            Settle::Free(x, y) => assert_eq!((x, y), (0, 1080 - 36)),
-            other => panic!("harus Free, dapat {:?}", other),
+    fn nearest_edge_picks_closest_side() {
+        assert_eq!(nearest_edge(FULL, 960, 20), Edge::Top);
+        assert_eq!(nearest_edge(FULL, 960, 1070), Edge::Bottom);
+        assert_eq!(nearest_edge(FULL, 10, 540), Edge::Left);
+        assert_eq!(nearest_edge(FULL, 1910, 540), Edge::Right);
+        assert_eq!(nearest_edge(FULL, -50, 540), Edge::Left);
+    }
+
+    #[test]
+    fn edge_parse_roundtrip() {
+        for e in [Edge::Top, Edge::Right, Edge::Bottom, Edge::Left] {
+            assert_eq!(Edge::parse(e.as_str()), Some(e));
         }
-    }
-
-    #[test]
-    fn anchored_resize_keeps_center() {
-        // Pill 280 -> Expanded 420 di top-center: tengah tetap, X bergeser setengah selisih.
-        let (px, _) = top_center(FULL, 280, 8.0);
-        let nx = anchored_x(FULL, px, 280, 420);
-        assert_eq!(nx + 420 / 2, px + 280 / 2);
-        assert_eq!(nx, (1920 - 420) / 2);
-    }
-
-    #[test]
-    fn anchored_resize_clamps_at_edges() {
-        assert_eq!(anchored_x(FULL, 0, 280, 420), 0);
-        assert_eq!(anchored_x(FULL, 1920 - 280, 280, 420), 1920 - 420);
-    }
-
-    #[test]
-    fn relative_roundtrip_survives_resolution_change() {
-        let rel = to_relative(FULL, (1000, 400), (280, 36));
-        let small = Area { x: 0, y: 0, w: 1280, h: 720, scale: 1.0 };
-        let (x, y) = from_relative(small, rel, (280, 36));
-        assert!(x >= 0 && x <= 1280 - 280 && y >= 0 && y <= 720 - 36);
-        let back = from_relative(FULL, rel, (280, 36));
-        assert_eq!(back, (1000, 400));
+        assert_eq!(Edge::parse("tengah"), None);
+        assert!(Edge::Left.is_vertical() && !Edge::Top.is_vertical());
     }
 
     #[test]

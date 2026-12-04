@@ -1,0 +1,9 @@
+:root[data-theme='daylight'] {
+  --bg: #f6f7f9; --surface: #ffffff; --surface-2: #eceef2; --text: #111318; --text-dim: #5f6673;
+  --accent: #3b6cf6; --accent-text: #ffffff; --accent-2: #12a150; --danger: #e5484d;
+  --border-w: 1px; --border-c: rgba(15, 20, 30, 0.1); --radius: 16px;
+  --shadow: 0 1px 2px rgba(15, 20, 30, 0.06), 0 8px 24px -10px rgba(15, 20, 30, 0.18);
+  --highlight: rgba(255, 255, 255, 0.9);
+  --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
+  color-scheme: light;
+}

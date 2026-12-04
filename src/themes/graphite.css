@@ -1,0 +1,7 @@
+:root[data-theme='graphite'] {
+  --bg: #000000; --surface: #121212; --surface-2: #1d1d1f; --text: #f5f5f7; --text-dim: #86868b;
+  --accent: #f5f5f7; --accent-text: #000000; --accent-2: #30d158; --danger: #ff453a;
+  --border-w: 1px; --border-c: rgba(255, 255, 255, 0.1); --radius: 18px;
+  --highlight: rgba(255, 255, 255, 0.08);
+  --accent-soft: rgba(255, 255, 255, 0.1);
+}
