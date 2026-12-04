@@ -11,3 +11,6 @@ src-tauri/target/
 *.log
 .DS_Store
 Thumbs.db
+
+# hasil analisis graphify (dibuat ulang otomatis, tidak perlu di repo)
+graphify-out/
